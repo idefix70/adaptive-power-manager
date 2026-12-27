@@ -61,7 +61,13 @@
           "top": "Puffertemperatur oben (°C)",
           "freq": "Netzfrequenz (Hz, optional)",
           "temperature_limit_c": "Maximale Puffertemperatur (°C)",
-          "temperature_margin_c": "Vorsorglicher Sicherheitsabstand (°C)"
+          "temperature_margin_c": "Vorsorglicher Sicherheitsabstand (°C)",
+          "temperature_max_age_s": "Maximales Meldealter der Puffertemperaturen (s)",
+          "calibration_error_w": "Angestrebter Interpolationsfehler der Kalibrierung (W)"
+        },
+        "data_description": {
+          "temperature_max_age_s": "Nur für Beobachter und lesende Vorprüfung; keine hardwareseitige Schutzfunktion.",
+          "calibration_error_w": "Ziel für gemessene Kontrollpunkte; bei Messwertstreuung oder Messpunktbudget ggf. nicht erreichbar."
         }
       }
     },
@@ -70,7 +76,8 @@
       "duplicate_entity": "Diese Entität wurde bereits zugeordnet.",
       "wrong_domain": "Unpassender Entitätstyp.",
       "entity_missing": "Entität ist in Home Assistant nicht vorhanden.",
-      "invalid_margin": "Die Grenze abzüglich des Sicherheitsabstands muss mindestens 20 °C betragen."
+      "invalid_margin": "Die Grenze abzüglich des Sicherheitsabstands muss mindestens 20 °C betragen.",
+      "invalid_calibration_error": "Gib eine endliche Zahl zwischen 1 und 100 W ein."
     },
     "abort": {
       "single_instance_allowed": "Es ist bereits eine Instanz eingerichtet.",
@@ -168,7 +175,9 @@
           "idle": "Inaktiv",
           "coarse": "Grobkalibrierung",
           "fine": "Feinkalibrierung 1 %",
-          "half": "Feinkalibrierung 0,5 %"
+          "half": "Feinkalibrierung 0,5 %",
+          "check": "Interpolationskontrolle",
+          "refine": "Adaptive Verfeinerung"
         }
       },
       "calibration_count": {
@@ -179,6 +188,15 @@
       },
       "calibration_target": {
         "name": "Simulierter Sollwert"
+      },
+      "calibration_quality_status": {
+        "name": "Kalibrierungssimulation – Prüfergebnis",
+        "state": {
+          "idle": "Inaktiv",
+          "incomplete": "Nicht vollständig geprüft",
+          "checked": "Kontrollpunkte geprüft",
+          "limited": "Genauigkeit begrenzt"
+        }
       }
     },
     "button": {

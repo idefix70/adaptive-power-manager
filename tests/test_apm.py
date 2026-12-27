@@ -20,10 +20,10 @@ from adaptive_power_manager.const import *
 from adaptive_power_manager.telemetry import reading, preflight
 from adaptive_power_manager.observer import Observer
 from adaptive_power_manager.calibration import CalibrationPlanner, SimulatedPlant
-from adaptive_power_manager.calibration_core import COARSE, refine
+from adaptive_power_manager.calibration_core import COARSE, midpoint, assess_probe
 from adaptive_power_manager.database import Database
 
-def readings(now,updates=None,report=None,units=None):
+def readings(now,updates=None,report=None,units=None,temperature_max_age=DEFAULT_TEMPERATURE_MAX_AGE):
     vals={}
     for p in PHASES:
         vals.update({f"{k}{p}":(v,u) for k,v,u in
@@ -31,7 +31,7 @@ def readings(now,updates=None,report=None,units=None):
                      ("vp",230,"V"),("rp",0,"VAR"),("lfp",0,None)]})
     vals.update(freq=(50,"Hz"),bottom=(45,"°C"),top=(60,"°C"))
     return {k:reading(k,(updates or {}).get(k,v),(units or {}).get(k,u),
-                     (report or {}).get(k,now),now)
+                     (report or {}).get(k,now),now,temperature_max_age=temperature_max_age)
             for k,(v,u) in vals.items()}
 
 class ObserverTests(unittest.TestCase):
@@ -94,9 +94,22 @@ class ObserverTests(unittest.TestCase):
     def test_temperature_and_freshness_preflight(self):
         self.assertEqual(preflight(readings(40),95,2)[0],"telemetry_ok")
         self.assertEqual(preflight(readings(40,{"top":93}),95,2)[0],"temperature_high")
-        self.assertEqual(preflight(readings(40,report={"top":0}),95,2)[0],"temperature_invalid")
+        self.assertEqual(preflight(readings(121,report={"top":0}),95,2)[0],"temperature_invalid")
         self.assertEqual(preflight(readings(40,{"slp3":1}),95,2)[0],"not_zero")
         self.assertEqual(preflight(readings(40,units={"slp1":"W"}),95,2)[0],"telemetry_invalid")
+
+    def test_temperature_freshness_separate_and_configurable(self):
+        r=readings(46,report={"bottom":0,"top":0,"wp1":0})
+        self.assertTrue(r["bottom"].fresh)
+        self.assertTrue(r["top"].fresh)
+        self.assertEqual(r["wp1"].status,"stale_report")
+        self.assertEqual(readings(46,report={"top":0},temperature_max_age=30)["top"].status,"stale_report")
+        self.assertTrue(readings(120,report={"top":0})["top"].fresh)
+        self.assertFalse(readings(121,report={"top":0})["top"].fresh)
+        self.assertTrue(reading("top",60,"°C",121,121,first_after=1).fresh)
+        self.assertEqual(reading("top",60,"°C",0,1,first_after=.5).status,"waiting_for_report")
+        self.assertEqual(preflight(readings(46,{"top":93},report={"top":0}),95,2)[0],"temperature_high")
+        self.assertEqual(preflight(readings(46,{"top":"unavailable"}),95,2)[0],"temperature_invalid")
 
     def test_invalid_source_and_poststartup(self):
         self.assertEqual(reading("wp1","nan","W",10,10).status,"invalid_value")
@@ -128,17 +141,102 @@ class CalibrationTests(unittest.TestCase):
             plant.off()
             self.assertEqual(coarse,[(p,float(s)) for p in PHASES for s in COARSE])
             self.assertTrue(extra);self.assertTrue(all(v==0 for v in plant.levels.values()))
-            db.end_simulation("r1",100,"completed","",planner.curves())
+            db.end_simulation("r1",100,"completed","",planner.curves(),planner.quality())
             with sqlite3.connect(db.calibration) as con:
                 self.assertEqual(con.execute("select count(*) from calibration_curves").fetchone()[0],3)
                 self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
                 self.assertEqual(con.execute("select mode,status from calibration_runs").fetchone(),("simulation","completed"))
+                self.assertEqual(con.execute("select count(*) from calibration_points").fetchone()[0],123)
+                self.assertEqual(json.loads(con.execute("select details_json from calibration_runs").fetchone()[0])["phases"]["1"]["status"],"checked")
 
-    def test_refine_no_fixed_range(self):
-        pts=[dict(target=i,normalized_w=i*20,spread_w=1) for i in COARSE]
-        self.assertEqual(refine(pts,1,40,10),[])
-        for p in pts:p["normalized_w"]=max(0,p["target"]-25)*25
-        self.assertTrue(any(20<i<30 for i in refine(pts,1,40,10)))
+    def _plan_curve(self, fn, error=10, budget=40, spread=0):
+        """Use measured synthetic windows, not pre-populated interpolation data."""
+        planner=CalibrationPlanner(error_w=error,refine_budget=budget)
+        plant=SimulatedPlant()
+        targets=[]
+        while (target:=planner.next_target()) is not None:
+            rows,command=plant.window(target,95,2)
+            power=fn(target.phase,target.percentage)
+            for i,r in enumerate(rows):
+                normalized=power+(spread/2 if i%2 else -spread/2)
+                r["wp"]=normalized*(r["vp"]/230)**2
+                r["ap"]=max(0,power)/230
+            planner.accept(target,rows,command)
+            targets.append(target)
+        return planner,targets
+
+    def test_linear_steep_no_refinement(self):
+        plan,targets=self._plan_curve(lambda p,x:200*x)
+        self.assertEqual(len(targets),123)
+        for q in plan.quality()["phases"].values():
+            self.assertEqual((q["coarse"],q["check"],q["refine"],q["status"]),(21,20,0,"checked"))
+
+    def test_measured_error_refines_any_range(self):
+        # Phase-specific knee deliberately away from the top end.
+        knees={1:12,2:37,3:82}
+        plan,targets=self._plan_curve(lambda p,x: max(0,x-knees[p])*80,error=1)
+        for p in PHASES:
+            extra=[t.percentage for t in targets if t.phase==p and t.stage=="refine"]
+            self.assertTrue(extra)
+            self.assertTrue(all(abs(x-knees[p])<=5 for x in extra),extra)
+            self.assertEqual(len({t.percentage for t in targets if t.phase==p}),
+                             len([t for t in targets if t.phase==p]))
+        self.assertEqual(set(plan.curves()),set(PHASES))
+
+    def test_quiet_simulation_stops_early_and_tight_accuracy_refines(self):
+        counts=[]
+        for error in (10,1):
+            planner=CalibrationPlanner(error_w=error)
+            plant=SimulatedPlant();count=0
+            while (target:=planner.next_target()) is not None:
+                rows,command=plant.window(target,95,2)
+                planner.accept(target,rows,command);count+=1
+            counts.append(count)
+            self.assertTrue(planner.done)
+            self.assertEqual(set(planner.curves()),set(PHASES))
+        self.assertEqual(counts[0],123)
+        self.assertGreater(counts[1],counts[0])
+        self.assertLessEqual(counts[1],243)
+
+    def test_budget_and_resolution_reported_not_accuracy_guarantee(self):
+        fn=lambda p,x: max(0,x-12.1)*90
+        plan,_=self._plan_curve(fn,error=1,budget=0)
+        self.assertTrue(all(q["budget_limited"]>0 and q["status"]=="limited"
+                            for q in plan.quality()["phases"].values()))
+        plan,_=self._plan_curve(fn,error=1)
+        self.assertTrue(all(q["resolution_limited"]>0 and q["status"]=="limited"
+                            for q in plan.quality()["phases"].values()))
+        self.assertIsNone(midpoint(1,1.5))
+        self.assertEqual(midpoint(0,5),2.5)
+
+    def test_variability_allowance_and_report(self):
+        lo=dict(target=0,normalized_w=0,spread_w=8)
+        hi=dict(target=5,normalized_w=100,spread_w=8)
+        mid=dict(target=2.5,normalized_w=55,spread_w=8)
+        check=assess_probe(lo,mid,hi,1)
+        self.assertEqual(check["residual_w"],5)
+        self.assertEqual(check["effective_error_w"],8)
+        self.assertFalse(check["exceeds_tolerance"])
+        self.assertTrue(check["noise_limited"])
+        plan,_=self._plan_curve(lambda p,x:20*x,error=1,spread=8)
+        self.assertTrue(all(q["noise_limited"]==20 and q["refine"]==0 and q["status"]=="limited"
+                            for q in plan.quality()["phases"].values()))
+
+    def test_old_db_migrates_preserving_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            db=Database(td)
+            with sqlite3.connect(db.calibration) as con:
+                con.execute("""CREATE TABLE calibration_runs (
+                    id TEXT PRIMARY KEY,started_utc TEXT NOT NULL,ended_utc TEXT,
+                    mode TEXT NOT NULL,status TEXT NOT NULL,reason TEXT)""")
+                con.execute("INSERT INTO calibration_runs VALUES('old','start','end','simulation','completed','')")
+            db.initialize();db.initialize()
+            db.begin_simulation("new",0,{"version":VERSION})
+            db.end_simulation("new",1,"aborted",details={"quality":{"status":"incomplete"}})
+            with sqlite3.connect(db.calibration) as con:
+                self.assertEqual(con.execute("select status,details_json from calibration_runs where id='old'").fetchone(),("completed","{}"))
+                self.assertEqual(json.loads(con.execute("select details_json from calibration_runs where id='new'").fetchone()[0]),{"quality":{"status":"incomplete"}})
+                self.assertEqual(con.execute("pragma quick_check").fetchone()[0],"ok")
 
     def test_repeated_measurement_rejected(self):
         plan=CalibrationPlanner();plant=SimulatedPlant();target=plan.next_target()
@@ -215,6 +313,12 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager.data["electric_fresh"],22)
         self.assertEqual(self.manager.data["thermal_fresh"],2)
         self.assertEqual(self.manager.data["live_calibration"],"locked")
+        self.assertEqual(self.manager.data["temperature_max_age_s"],120)
+        self.assertEqual(self.manager.data["calibration_error_w"],10)
+        other=self.Manager(self.hass,types.SimpleNamespace(data=dict(self.entry.data,temperature_max_age_s=90,calibration_error_w=1)))
+        self.assertEqual(other.db.path,self.manager.db.path)
+        self.assertEqual(other.temperature_max_age,90)
+        self.assertEqual(other.calibration_error_w,1)
         self.set_states({"slp3":10});await self.manager._poll(None)
         self.assertEqual(self.manager.data["stored_phase_samples"],1)
     async def test_simulation_cancel_and_no_physical_calls(self):
@@ -226,6 +330,36 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager.data["calibration_status"],"aborted")
         with sqlite3.connect(self.manager.db.calibration) as con:
             self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
+    async def test_simulation_complete_quality_and_no_physical_calls(self):
+        self.assertTrue(await self.manager.start_simulation())
+        await asyncio.wait_for(self.manager._sim_task,30)
+        self.assertEqual(self.manager.data["calibration_status"],"completed")
+        self.assertEqual(self.manager.data["calibration_quality_status"],"checked")
+        self.assertEqual(self.manager.data["calibration_count"],123)
+        self.assertEqual(self.manager.data["live_calibration"],"locked")
+        with sqlite3.connect(self.manager.db.calibration) as con:
+            self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
+            details=json.loads(con.execute("select details_json from calibration_runs").fetchone()[0])
+            self.assertEqual(details["version"],VERSION)
+            self.assertEqual(details["quality"]["status"],"checked")
+            self.assertEqual(con.execute("select count(*) from calibration_points").fetchone()[0],123)
+            check=json.loads(con.execute("select summary_json from calibration_points where stage='check' limit 1").fetchone()[0])
+            self.assertIn("interpolation_check",check)
+
+    async def test_thermal_reporting_aged_but_electric_checks_unchanged(self):
+        self.manager.boot_wall=time.time()-100
+        self.set_states()
+        now=time.time()
+        for key in ("top","bottom","wp1"):
+            self.hass.states[self.mapping[key]].last_reported=datetime.fromtimestamp(now-46,timezone.utc)
+        await self.manager._poll(None)
+        self.assertEqual(self.manager.data["electric_fresh"],21)
+        self.assertEqual(self.manager.data["thermal_fresh"],2)
+        self.assertEqual(self.manager.data["preflight"],"telemetry_invalid")
+        self.manager.temperature_max_age=30
+        await self.manager._poll(None)
+        self.assertEqual(self.manager.data["thermal_fresh"],0)
+
     async def test_same_mapping_db_path_and_changed_mapping(self):
         other=self.Manager(self.hass,self.entry)
         self.assertEqual(other.db.path,self.manager.db.path)
@@ -244,6 +378,9 @@ class PackageTests(unittest.TestCase):
             trans=json.loads((root/"translations"/f"{lang}.json").read_text())
             self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure"})
             self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort"})
+            self.assertTrue({"temperature_max_age_s","calibration_error_w"}<=set(trans["config"]["step"]["context"]["data"]))
+            self.assertTrue({"check","refine"}<=set(trans["entity"]["sensor"]["calibration_stage"]["state"]))
+            self.assertEqual(set(trans["entity"]["sensor"]["calibration_quality_status"]["state"]),{"idle","incomplete","checked","limited"})
         self.assertTrue((ROOT/"hacs.json").exists())
     def test_no_physical_service_path(self):
         self.assertFalse(LIVE_CALIBRATION_SUPPORTED)

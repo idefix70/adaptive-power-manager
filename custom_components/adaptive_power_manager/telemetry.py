@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from .const import ELECTRIC_MAX_AGE, TEMPERATURE_MAX_AGE, TEMPERATURE_KEYS
+from .const import ELECTRIC_MAX_AGE, DEFAULT_TEMPERATURE_MAX_AGE, TEMPERATURE_KEYS
 
 UNITS = {"slp": {"%"}, "ilp": {"%"}, "wp": {"w"}, "ap": {"a"},
          "vp": {"v"}, "rp": {"var"}, "lfp": {"", "1", "%"}, "freq": {"hz"},
@@ -36,7 +36,8 @@ def source_kind(key):
     return key[:-1] if key[-1:].isdigit() else key
 
 
-def reading(key, raw, unit, reported, now, first_after=None):
+def reading(key, raw, unit, reported, now, first_after=None,
+            temperature_max_age=DEFAULT_TEMPERATURE_MAX_AGE):
     value = finite(raw)
     stamp = finite(reported)
     age = None if stamp is None else now - stamp
@@ -60,7 +61,7 @@ def reading(key, raw, unit, reported, now, first_after=None):
         status = "waiting_for_report"
     elif age < -2:
         status = "future_report"
-    elif age > (TEMPERATURE_MAX_AGE if key in TEMPERATURE_KEYS else ELECTRIC_MAX_AGE):
+    elif age > (temperature_max_age if key in TEMPERATURE_KEYS else ELECTRIC_MAX_AGE):
         status = "stale_report"
     else:
         status = "fresh"

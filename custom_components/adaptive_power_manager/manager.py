@@ -10,7 +10,9 @@ import uuid
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
-from .const import DOMAIN, POLL_SECONDS, LIVE_CALIBRATION_SUPPORTED, VERSION
+from .const import (DOMAIN, POLL_SECONDS, LIVE_CALIBRATION_SUPPORTED, VERSION,
+                    DEFAULT_TEMPERATURE_MAX_AGE, DEFAULT_CALIBRATION_ERROR_W,
+                    ELECTRIC_MAX_AGE)
 from .database import Database
 from .observer import Observer
 from .telemetry import reading, preflight
@@ -30,6 +32,9 @@ class Manager(DataUpdateCoordinator):
         self.boot_wall=time.time()
         self.limit=float(entry.data["temperature_limit_c"])
         self.margin=float(entry.data["temperature_margin_c"])
+        # v0.1.0 entries need no reconfiguration or database-path change.
+        self.temperature_max_age=int(entry.data.get("temperature_max_age_s",DEFAULT_TEMPERATURE_MAX_AGE))
+        self.calibration_error_w=float(entry.data.get("calibration_error_w",DEFAULT_CALIBRATION_ERROR_W))
         self._poll_lock=asyncio.Lock()
         self._db_lock=asyncio.Lock()
         self._pending=None
@@ -49,6 +54,7 @@ class Manager(DataUpdateCoordinator):
         self._sim_phase=None
         self._sim_target=None
         self._sim_error=""
+        self._sim_quality=None
         self._last_ages={"bottom":None,"top":None}
         self._temperature_status={"bottom":"waiting_for_report","top":"waiting_for_report"}
         self._sim_run_id=None
@@ -60,7 +66,9 @@ class Manager(DataUpdateCoordinator):
     async def start(self):
         await self._db(self.db.initialize)
         await self._db(self.db.observer_event,time.time(),"startup",{"version":VERSION,
-            "source_count":len(self.mapping),"live_calibration_supported":LIVE_CALIBRATION_SUPPORTED})
+            "source_count":len(self.mapping),"live_calibration_supported":LIVE_CALIBRATION_SUPPORTED,
+            "electric_max_age_s":ELECTRIC_MAX_AGE,"temperature_max_age_s":self.temperature_max_age,
+            "calibration_error_w":self.calibration_error_w})
         await self._poll(None)
         self._unsub=async_track_time_interval(self.hass,self._poll,timedelta(seconds=POLL_SECONDS))
 
@@ -74,6 +82,10 @@ class Manager(DataUpdateCoordinator):
             calibration_status=self._sim_status,calibration_stage=self._sim_stage,
             calibration_count=self._sim_count,calibration_phase=self._sim_phase,
             calibration_target=self._sim_target,calibration_error=self._sim_error,
+            calibration_quality=self._sim_quality,
+            calibration_quality_status=(self._sim_quality["status"] if self._sim_status=="completed" and self._sim_quality
+                                        else "idle" if self._sim_status=="idle" else "incomplete"),
+            calibration_error_w=self.calibration_error_w,temperature_max_age_s=self.temperature_max_age,
             live_calibration="locked"))
 
     async def _flush_pending(self):
@@ -96,7 +108,8 @@ class Manager(DataUpdateCoordinator):
                 stamp=getattr(state,"last_reported",None)
                 readings[key]=reading(key,state.state if state else None,
                     state.attributes.get("unit_of_measurement") if state else None,
-                    stamp.timestamp() if stamp else None,wall,self.boot_wall)
+                    stamp.timestamp() if stamp else None,wall,self.boot_wall,
+                    temperature_max_age=self.temperature_max_age)
             self._preflight,self._preflight_detail=preflight(readings,self.limit,self.margin)
             for k in ("bottom","top"):
                 self._temperature_status[k]=readings[k].status
@@ -129,7 +142,7 @@ class Manager(DataUpdateCoordinator):
             return False
         self._stop_sim=False
         self._sim_status="running"; self._sim_count=0; self._sim_stage="coarse"
-        self._sim_phase=None; self._sim_target=None; self._sim_error=""
+        self._sim_phase=None; self._sim_target=None; self._sim_error=""; self._sim_quality=None
         self._publish()
         self._sim_task=self.hass.async_create_task(self._run_simulation(),name=f"{DOMAIN} simulation")
         return True
@@ -141,10 +154,12 @@ class Manager(DataUpdateCoordinator):
         run_id=str(uuid.uuid4())
         self._sim_run_id=run_id
         started=False
-        planner=CalibrationPlanner()
+        planner=CalibrationPlanner(error_w=self.calibration_error_w)
+        def details():
+            return {"version":VERSION,"algorithm":"measured_midpoint_v1","quality":planner.quality()}
         plant=SimulatedPlant()
         try:
-            await self._db(self.db.begin_simulation,run_id,time.time())
+            await self._db(self.db.begin_simulation,run_id,time.time(),details())
             started=True
             while not self._stop_sim and (target:=planner.next_target()) is not None:
                 rows,command=plant.window(target,self.limit,self.margin)
@@ -157,14 +172,14 @@ class Manager(DataUpdateCoordinator):
                 await asyncio.sleep(.035)
             plant.off()
             if self._stop_sim:
-                await self._db(self.db.end_simulation,run_id,time.time(),"aborted","Manual stop or unload")
+                await self._db(self.db.end_simulation,run_id,time.time(),"aborted","Manual stop or unload",None,details())
                 self._sim_status="aborted"
             else:
-                await self._db(self.db.end_simulation,run_id,time.time(),"completed","",planner.curves())
+                await self._db(self.db.end_simulation,run_id,time.time(),"completed","",planner.curves(),details())
                 self._sim_status="completed"
         except asyncio.CancelledError:
             if started:
-                await self._db(self.db.end_simulation,run_id,time.time(),"aborted","Cancelled")
+                await self._db(self.db.end_simulation,run_id,time.time(),"aborted","Cancelled",None,details())
             self._sim_status="aborted"
             raise
         except Exception as exc:
@@ -172,11 +187,12 @@ class Manager(DataUpdateCoordinator):
             self._sim_error=str(exc)[:180]
             if started:
                 try:
-                    await self._db(self.db.end_simulation,run_id,time.time(),"failed",self._sim_error)
+                    await self._db(self.db.end_simulation,run_id,time.time(),"failed",self._sim_error,None,details())
                 except Exception:
                     _LOGGER.exception("Could not finalize simulated calibration")
             _LOGGER.exception("Simulation failed")
         finally:
+            self._sim_quality=planner.quality()
             self._sim_stage="idle"; self._sim_phase=None; self._sim_target=None
             self._publish()
 

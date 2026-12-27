@@ -1,10 +1,14 @@
 """Native configuration: map existing HA entities, not addresses or credentials."""
 from __future__ import annotations
 
+import math
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers import selector
-from .const import DOMAIN, NAME, REQUIRED_PHASE, OPTIONAL_PHASE, DEFAULT_TEMP_LIMIT, DEFAULT_TEMP_MARGIN
+from .const import (DOMAIN, NAME, REQUIRED_PHASE, OPTIONAL_PHASE, DEFAULT_TEMP_LIMIT,
+                    DEFAULT_TEMP_MARGIN, DEFAULT_TEMPERATURE_MAX_AGE, MIN_TEMPERATURE_MAX_AGE,
+                    MAX_TEMPERATURE_MAX_AGE, DEFAULT_CALIBRATION_ERROR_W,
+                    MIN_CALIBRATION_ERROR_W, MAX_CALIBRATION_ERROR_W)
 
 class AdaptivePowerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION=1
@@ -89,10 +93,15 @@ class AdaptivePowerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"]="missing_required"
             limit=float(user_input["temperature_limit_c"])
             margin=float(user_input["temperature_margin_c"])
+            error_w=float(user_input["calibration_error_w"])
+            if not math.isfinite(error_w) or not MIN_CALIBRATION_ERROR_W<=error_w<=MAX_CALIBRATION_ERROR_W:
+                errors["calibration_error_w"]="invalid_calibration_error"
             if limit-margin<20:
                 errors["temperature_margin_c"]="invalid_margin"
             if not errors:
-                data={"entities":phases|context,"temperature_limit_c":limit,"temperature_margin_c":margin}
+                data={"entities":phases|context,"temperature_limit_c":limit,"temperature_margin_c":margin,
+                      "temperature_max_age_s":int(user_input["temperature_max_age_s"]),
+                      "calibration_error_w":error_w}
                 if self._reconfigure:
                     return self.async_update_reload_and_abort(self._get_reconfigure_entry(),
                         data_updates=data,reason="reconfigure_successful")
@@ -101,4 +110,6 @@ class AdaptivePowerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         supplied=user_input or self._settings
         schema[vol.Required("temperature_limit_c",default=supplied.get("temperature_limit_c",DEFAULT_TEMP_LIMIT))]=vol.All(vol.Coerce(float),vol.Range(min=25,max=95))
         schema[vol.Required("temperature_margin_c",default=supplied.get("temperature_margin_c",DEFAULT_TEMP_MARGIN))]=vol.All(vol.Coerce(float),vol.Range(min=1,max=10))
+        schema[vol.Required("temperature_max_age_s", default=supplied.get("temperature_max_age_s",DEFAULT_TEMPERATURE_MAX_AGE))]=vol.All(vol.Coerce(int),vol.Range(min=MIN_TEMPERATURE_MAX_AGE,max=MAX_TEMPERATURE_MAX_AGE))
+        schema[vol.Required("calibration_error_w", default=supplied.get("calibration_error_w",DEFAULT_CALIBRATION_ERROR_W))]=vol.All(vol.Coerce(float),vol.Range(min=MIN_CALIBRATION_ERROR_W,max=MAX_CALIBRATION_ERROR_W))
         return self.async_show_form(step_id="context",data_schema=vol.Schema(schema),errors=errors)

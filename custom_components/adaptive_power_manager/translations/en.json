@@ -61,7 +61,13 @@
           "top": "Buffer temperature top (°C)",
           "freq": "Grid frequency (Hz, optional)",
           "temperature_limit_c": "Maximum buffer temperature (°C)",
-          "temperature_margin_c": "Precautionary margin (°C)"
+          "temperature_margin_c": "Precautionary margin (°C)",
+          "temperature_max_age_s": "Maximum buffer temperature report age (s)",
+          "calibration_error_w": "Requested calibration interpolation error (W)"
+        },
+        "data_description": {
+          "temperature_max_age_s": "Observer and read-only preflight only; not a hardware safety function.",
+          "calibration_error_w": "Target for measured check points; may be limited by variability or the point budget."
         }
       }
     },
@@ -70,7 +76,8 @@
       "duplicate_entity": "This entity has already been assigned.",
       "wrong_domain": "Incorrect entity type.",
       "entity_missing": "Entity is not present in Home Assistant.",
-      "invalid_margin": "The limit minus margin must be at least 20 °C."
+      "invalid_margin": "The limit minus margin must be at least 20 °C.",
+      "invalid_calibration_error": "Enter a finite number between 1 and 100 W."
     },
     "abort": {
       "single_instance_allowed": "An instance is already configured.",
@@ -168,7 +175,9 @@
           "idle": "Idle",
           "coarse": "Coarse calibration",
           "fine": "Fine calibration 1%",
-          "half": "Fine calibration 0.5%"
+          "half": "Fine calibration 0.5%",
+          "check": "Interpolation checks",
+          "refine": "Adaptive refinement"
         }
       },
       "calibration_count": {
@@ -179,6 +188,15 @@
       },
       "calibration_target": {
         "name": "Simulated setpoint"
+      },
+      "calibration_quality_status": {
+        "name": "Calibration simulation – check result",
+        "state": {
+          "idle": "Idle",
+          "incomplete": "Checks incomplete",
+          "checked": "Check points evaluated",
+          "limited": "Accuracy limited"
+        }
       }
     },
     "button": {

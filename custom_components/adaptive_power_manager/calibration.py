@@ -6,46 +6,104 @@ must never be confused with synthetic results.
 from collections import deque
 from dataclasses import dataclass
 import math
-from .calibration_core import COARSE, refine, stable, summarize, make_curve
-from .const import PHASES
+from .calibration_core import COARSE, midpoint, assess_probe, stable, summarize, make_curve
+from .const import PHASES, DEFAULT_CALIBRATION_ERROR_W
 
-STAGE_ORDER=("coarse","fine","half")
 SETTLE_S=15
 WINDOW_S=60
-FINE_BUDGET=40
-HALF_BUDGET=20
+# Twenty midpoint checks per phase, then at most forty additional probes.
+REFINE_BUDGET=40
 SPREAD_W=20
-ERROR_W=10
 
 @dataclass(frozen=True)
 class Target:
     phase:int
     percentage:float
     stage:str
+    interval:tuple[float,float] | None = None
 
 class CalibrationPlanner:
-    def __init__(self):
+    def __init__(self,error_w=DEFAULT_CALIBRATION_ERROR_W,refine_budget=REFINE_BUDGET):
+        if not math.isfinite(error_w) or error_w<=0 or refine_budget<0:
+            raise ValueError("Invalid calibration accuracy or budget")
+        self.error_w=float(error_w)
+        self.refine_budget=refine_budget
         self.stage="coarse"
         self.queue=deque(Target(p,float(s),"coarse") for p in PHASES for s in COARSE)
         self.points={p:[] for p in PHASES}
+        self._by_target={p:{} for p in PHASES}
+        self._pending=[]
+        self._quality={p:dict(coarse=0,check=0,refine=0,violations=0,noise_limited=0,
+                              resolution_limited=0,budget_limited=0,max_checked_residual_w=None)
+                       for p in PHASES}
         self.active=None
         self.done=False
 
     def next_target(self):
         if self.active is not None:
             raise RuntimeError("Previous point not accepted")
-        while not self.queue:
-            if self.stage=="coarse":
-                self.stage="fine"; step=1; budget=FINE_BUDGET
-            elif self.stage=="fine":
-                self.stage="half"; step=.5; budget=HALF_BUDGET
-            else:
-                self.done=True
-                return None
-            self.queue=deque(Target(p,s,self.stage) for p in PHASES
-                for s in refine(self.points[p],step,budget,ERROR_W))
-        self.active=self.queue.popleft()
-        return self.active
+        if self.done:
+            return None
+        if not self.queue and self.stage=="coarse":
+            self.stage="check"
+            self.queue=deque(Target(p,midpoint(a,b),"check",(float(a),float(b)))
+                             for p in PHASES for a,b in zip(COARSE,COARSE[1:]))
+        if self.queue:
+            self.active=self.queue.popleft()
+            return self.active
+        self.stage="refine"
+        # Probe both children of failing intervals; prioritize larger measured
+        # excesses. A slope alone never triggers more measurements.
+        while self._pending:
+            self._pending.sort(key=lambda item:(-item[0],item[1].phase,item[1].percentage))
+            _,target=self._pending.pop(0)
+            q=self._quality[target.phase]
+            if q["refine"]>=self.refine_budget:
+                q["budget_limited"]+=1
+                continue
+            self.active=target
+            return self.active
+        self.done=True
+        return None
+
+    def _record(self,target,summary):
+        p=target.phase
+        q=self._quality[p]
+        q[target.stage]+=1
+        if target.interval:
+            a,b=target.interval
+            check=assess_probe(self._by_target[p][a],summary,self._by_target[p][b],self.error_w)
+            summary["interpolation_check"]=check
+            residual=check["residual_w"]
+            maximum=q["max_checked_residual_w"]
+            q["max_checked_residual_w"]=residual if maximum is None else max(maximum,residual)
+            q["noise_limited"]+=int(check["noise_limited"])
+            if check["exceeds_tolerance"]:
+                q["violations"]+=1
+                priority=residual/check["effective_error_w"]
+                for left,right in ((a,target.percentage),(target.percentage,b)):
+                    middle=midpoint(left,right)
+                    if middle is None:
+                        q["resolution_limited"]+=1
+                    else:
+                        self._pending.append((priority,Target(p,middle,"refine",(left,right))))
+        self.points[p].append(summary)
+        self._by_target[p][target.percentage]=summary
+
+    def quality(self):
+        """Describe empirical checks and limits, including incomplete runs."""
+        phases={}
+        for p,q in self._quality.items():
+            pending=sum(t.phase==p for _,t in self._pending)
+            if self.active and self.active.phase==p and self.active.stage=="refine":
+                pending+=1
+            limited=any(q[k] for k in ("noise_limited","resolution_limited","budget_limited"))
+            phases[str(p)]=dict(q,pending_refinements=pending,
+                                status=("incomplete" if not self.done else "limited" if limited else "checked"))
+        return dict(requested_error_w=self.error_w, minimum_grid_percentage_points=.5,
+                    refine_budget_per_phase=self.refine_budget, phases=phases,
+                    status=("incomplete" if not self.done else
+                            "limited" if any(q["status"]=="limited" for q in phases.values()) else "checked"))
 
     def accept(self,target,rows,command_time):
         """Requires fresh, ordered source measurements and stable post-settle window."""
@@ -70,14 +128,14 @@ class CalibrationPlanner:
         if not stable(rows,WINDOW_S,7,SPREAD_W):
             raise ValueError("Unstable measurement")
         summary=summarize(rows,target.percentage)
-        self.points[target.phase].append(summary)
+        self._record(target,summary)
         self.active=None
         return summary
 
     def curves(self):
         if not self.done or self.active is not None:
             raise ValueError("Incomplete calibration")
-        return {p:make_curve(self.points[p],ERROR_W) for p in PHASES}
+        return {p:make_curve(self.points[p],DEFAULT_CALIBRATION_ERROR_W) for p in PHASES}
 
 class SimulatedPlant:
     """Synthetic resistive example with different onset and saturation per phase."""

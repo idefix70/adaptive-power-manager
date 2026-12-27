@@ -44,7 +44,7 @@ class Database:
             CREATE TABLE IF NOT EXISTS calibration_runs (
                 id TEXT PRIMARY KEY, started_utc TEXT NOT NULL, ended_utc TEXT,
                 mode TEXT NOT NULL CHECK(mode IN ('simulation','live')),
-                status TEXT NOT NULL, reason TEXT);
+                status TEXT NOT NULL, reason TEXT, details_json TEXT NOT NULL DEFAULT '{}');
             CREATE TABLE IF NOT EXISTS calibration_points (
                 run_id TEXT NOT NULL REFERENCES calibration_runs(id), phase INTEGER NOT NULL,
                 stage TEXT NOT NULL, target REAL NOT NULL, summary_json TEXT NOT NULL, raw_json TEXT NOT NULL,
@@ -55,6 +55,9 @@ class Database:
             CREATE TABLE IF NOT EXISTS current_live_curve (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), run_id TEXT NOT NULL REFERENCES calibration_runs(id));
             """)
+            # Additive migration of v0.1.0; retain old measurements and run IDs.
+            if "details_json" not in {r[1] for r in db.execute("PRAGMA table_info(calibration_runs)")}:
+                db.execute("ALTER TABLE calibration_runs ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'")
             db.execute("UPDATE calibration_runs SET status='interrupted',ended_utc=?,reason='Restart' WHERE status='running'",
                         (datetime.now(timezone.utc).isoformat(),))
     def observer_event(self,ts,kind,data):
@@ -74,15 +77,15 @@ class Database:
             if heartbeat:
                 db.execute("INSERT INTO observer_runs(ts_utc,event_type,details_json) VALUES(?,'heartbeat',?)",
                            (utc(heartbeat["ts"]),js(heartbeat)))
-    def begin_simulation(self,run_id,ts):
+    def begin_simulation(self,run_id,ts,details=None):
         with self.connect(self.calibration) as db:
-            db.execute("INSERT INTO calibration_runs(id,started_utc,mode,status) VALUES(?,?,'simulation','running')",
-                       (run_id,utc(ts)))
+            db.execute("INSERT INTO calibration_runs(id,started_utc,mode,status,details_json) VALUES(?,?,'simulation','running',?)",
+                       (run_id,utc(ts),js(details or {})))
     def simulation_point(self,run_id,p,stage,target,summary,rows):
         with self.connect(self.calibration) as db:
             db.execute("INSERT INTO calibration_points VALUES(?,?,?,?,?,?)",
                        (run_id,p,stage,target,js(summary),js(rows)))
-    def end_simulation(self,run_id,ts,status,reason="",curves=None):
+    def end_simulation(self,run_id,ts,status,reason="",curves=None,details=None):
         """Simulation results can NEVER become a current live curve."""
         with self.connect(self.calibration) as db:
             row=db.execute("SELECT mode,status FROM calibration_runs WHERE id=?",(run_id,)).fetchone()
@@ -93,5 +96,7 @@ class Database:
                     raise ValueError("All three simulated curves required")
                 db.executemany("INSERT INTO calibration_curves VALUES(?,?,?)",
                                [(run_id,p,js(curve)) for p,curve in curves.items()])
+            if details is not None:
+                db.execute("UPDATE calibration_runs SET details_json=? WHERE id=?", (js(details),run_id))
             db.execute("UPDATE calibration_runs SET ended_utc=?,status=?,reason=? WHERE id=?",
                        (utc(ts),status,reason,run_id))
