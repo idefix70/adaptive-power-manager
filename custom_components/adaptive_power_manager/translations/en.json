@@ -197,6 +197,25 @@
           "checked": "Check points evaluated",
           "limited": "Accuracy limited"
         }
+      },
+      "calibration_shutdown": {
+        "name": "Calibration simulation – shutdown",
+        "state": {
+          "idle": "Idle",
+          "in_progress": "Checking",
+          "confirmed": "Simulated off confirmed",
+          "unconfirmed": "Simulated off NOT confirmed"
+        }
+      },
+      "calibration_fault_test_result": {
+        "name": "Safety simulation – test result",
+        "state": {
+          "idle": "Idle",
+          "in_progress": "Test running",
+          "passed": "Fault behavior as expected",
+          "failed": "Unexpected fault behavior",
+          "incomplete": "Test incomplete"
+        }
       }
     },
     "button": {
@@ -205,6 +224,12 @@
       },
       "simulation_abort": {
         "name": "Abort simulation"
+      },
+      "simulation_overtemperature": {
+        "name": "Simulate safety test – overtemperature"
+      },
+      "simulation_communication_loss": {
+        "name": "Simulate safety test – communication loss"
       }
     }
   }

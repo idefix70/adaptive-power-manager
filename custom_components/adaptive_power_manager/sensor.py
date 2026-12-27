@@ -11,6 +11,8 @@ ENUMS={
  "calibration_status":["idle","running","completed","aborted","failed"],
  "calibration_stage":["idle","coarse","check","refine","fine","half"],
  "calibration_quality_status":["idle","incomplete","checked","limited"],
+ "calibration_shutdown":["idle","in_progress","confirmed","unconfirmed"],
+ "calibration_fault_test_result":["idle","in_progress","passed","failed","incomplete"],
  "live_calibration":["locked"],
 }
 
@@ -38,7 +40,18 @@ class APMSensor(APMEntity,SensorEntity):
         if self._key=="calibration_status":
             return {"error":data.get("calibration_error") or None,"mode":"simulation",
                     "requested_interpolation_error_w":data.get("calibration_error_w"),
-                    "quality":data.get("calibration_quality")}
+                    "quality":data.get("calibration_quality"),
+                    "scenario":data.get("calibration_scenario"),
+                    "virtual_safety":data.get("calibration_virtual_safety")}
+        if self._key=="calibration_shutdown":
+            return {"mode":"simulation","details":data.get("calibration_virtual_safety")}
+        if self._key=="calibration_fault_test_result":
+            return {"mode":"simulation","scenario":data.get("calibration_scenario")}
+        if self._key=="live_calibration":
+            return {"reason":"no_physical_actuator_path",
+                    "required_before_release":["independent_automatic_thermal_cutoff",
+                       "verified_communication_failure_behavior","verified_electrical_limits",
+                       "independent_emergency_shutdown_and_interlock"]}
         if self._key in ("temperature_bottom_status","temperature_top_status"):
             return {"max_report_age_s":data.get("temperature_max_age_s")}
         return None
@@ -48,7 +61,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
     keys=["observer_status","electric_fresh","electric_total","thermal_fresh",
           "thermal_total","stored_phase_samples","temperature_bottom_status","temperature_top_status",
           "temperature_bottom_age","temperature_top_age","preflight","live_calibration",
-          "calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status"]
+          "calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result"]
     async_add_entities([APMSensor(m,k,"s" if k.endswith("_age") else "%" if k=="calibration_target" else None,
-        diag=k not in ("calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","live_calibration"))
+        diag=k not in ("calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_calibration"))
         for k in keys])

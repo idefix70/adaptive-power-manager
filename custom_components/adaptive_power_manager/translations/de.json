@@ -197,6 +197,25 @@
           "checked": "Kontrollpunkte geprüft",
           "limited": "Genauigkeit begrenzt"
         }
+      },
+      "calibration_shutdown": {
+        "name": "Kalibrierungssimulation – Abschaltung",
+        "state": {
+          "idle": "Inaktiv",
+          "in_progress": "Wird geprüft",
+          "confirmed": "Simulierter AUS-Zustand bestätigt",
+          "unconfirmed": "Simulierter AUS-Zustand NICHT bestätigt"
+        }
+      },
+      "calibration_fault_test_result": {
+        "name": "Sicherheitssimulation – Prüfergebnis",
+        "state": {
+          "idle": "Inaktiv",
+          "in_progress": "Test läuft",
+          "passed": "Fehlerverhalten wie erwartet",
+          "failed": "Fehlerverhalten unerwartet",
+          "incomplete": "Test nicht abgeschlossen"
+        }
       }
     },
     "button": {
@@ -205,6 +224,12 @@
       },
       "simulation_abort": {
         "name": "Simulation abbrechen"
+      },
+      "simulation_overtemperature": {
+        "name": "Sicherheitstest simulieren – Übertemperatur"
+      },
+      "simulation_communication_loss": {
+        "name": "Sicherheitstest simulieren – Kommunikationsausfall"
       }
     }
   }

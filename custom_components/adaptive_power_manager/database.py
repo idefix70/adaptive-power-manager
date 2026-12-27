@@ -82,16 +82,26 @@ class Database:
             db.execute("INSERT INTO calibration_runs(id,started_utc,mode,status,details_json) VALUES(?,?,'simulation','running',?)",
                        (run_id,utc(ts),js(details or {})))
     def simulation_point(self,run_id,p,stage,target,summary,rows):
+        if not rows or any(r.get("mode")!="simulation" for r in rows):
+            raise ValueError("Only synthetic measurements allowed")
         with self.connect(self.calibration) as db:
+            if db.execute("SELECT mode,status FROM calibration_runs WHERE id=?",(run_id,)).fetchone()!=("simulation","running"):
+                raise ValueError("Not a running simulation")
             db.execute("INSERT INTO calibration_points VALUES(?,?,?,?,?,?)",
                        (run_id,p,stage,target,js(summary),js(rows)))
     def end_simulation(self,run_id,ts,status,reason="",curves=None,details=None):
         """Simulation results can NEVER become a current live curve."""
         with self.connect(self.calibration) as db:
-            row=db.execute("SELECT mode,status FROM calibration_runs WHERE id=?",(run_id,)).fetchone()
-            if row!=("simulation","running"):
+            row=db.execute("SELECT mode,status,details_json FROM calibration_runs WHERE id=?",(run_id,)).fetchone()
+            if row is None or row[:2]!=("simulation","running"):
                 raise ValueError("Not a running simulation")
+            if status not in ("completed","aborted","failed"):
+                raise ValueError("Invalid simulation status")
             if status=="completed":
+                sequenced_run="virtual_safety" in json.loads(row[2])
+                if sequenced_run or details and "virtual_safety" in details:
+                    if (details or {}).get("virtual_safety",{}).get("shutdown",{}).get("status")!="confirmed":
+                        raise ValueError("Virtual shutdown not confirmed")
                 if curves is None or set(curves)!={1,2,3}:
                     raise ValueError("All three simulated curves required")
                 db.executemany("INSERT INTO calibration_curves VALUES(?,?,?)",

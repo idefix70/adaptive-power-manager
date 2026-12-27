@@ -16,7 +16,8 @@ from .const import (DOMAIN, POLL_SECONDS, LIVE_CALIBRATION_SUPPORTED, VERSION,
 from .database import Database
 from .observer import Observer
 from .telemetry import reading, preflight
-from .calibration import CalibrationPlanner, SimulatedPlant
+from .calibration import CalibrationPlanner
+from .calibration_runner import VirtualCalibrationRunner, VirtualFault, VirtualAbort, SCENARIOS
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -55,6 +56,10 @@ class Manager(DataUpdateCoordinator):
         self._sim_target=None
         self._sim_error=""
         self._sim_quality=None
+        self._sim_scenario="normal"
+        self._sim_shutdown="idle"
+        self._sim_safety=None
+        self._sim_test_result="idle"
         self._last_ages={"bottom":None,"top":None}
         self._temperature_status={"bottom":"waiting_for_report","top":"waiting_for_report"}
         self._sim_run_id=None
@@ -83,6 +88,10 @@ class Manager(DataUpdateCoordinator):
             calibration_count=self._sim_count,calibration_phase=self._sim_phase,
             calibration_target=self._sim_target,calibration_error=self._sim_error,
             calibration_quality=self._sim_quality,
+            calibration_scenario=self._sim_scenario,
+            calibration_virtual_safety=self._sim_safety,
+            calibration_shutdown=self._sim_shutdown,
+            calibration_fault_test_result=self._sim_test_result,
             calibration_quality_status=(self._sim_quality["status"] if self._sim_status=="completed" and self._sim_quality
                                         else "idle" if self._sim_status=="idle" else "incomplete"),
             calibration_error_w=self.calibration_error_w,temperature_max_age_s=self.temperature_max_age,
@@ -137,64 +146,103 @@ class Manager(DataUpdateCoordinator):
                 self._status="database_error"
             self._publish()
 
-    async def start_simulation(self):
-        if self._closing or self._sim_task is not None and not self._sim_task.done():
+    async def start_simulation(self,scenario="normal"):
+        if scenario not in SCENARIOS or self._closing or self._sim_task is not None and not self._sim_task.done():
             return False
         self._stop_sim=False
         self._sim_status="running"; self._sim_count=0; self._sim_stage="coarse"
         self._sim_phase=None; self._sim_target=None; self._sim_error=""; self._sim_quality=None
+        self._sim_scenario=scenario; self._sim_safety=None
+        self._sim_shutdown="in_progress"
+        self._sim_test_result="idle" if scenario=="normal" else "in_progress"
         self._publish()
-        self._sim_task=self.hass.async_create_task(self._run_simulation(),name=f"{DOMAIN} simulation")
+        self._sim_task=self.hass.async_create_task(self._run_simulation(scenario),name=f"{DOMAIN} simulation")
         return True
 
     async def abort_simulation(self):
         self._stop_sim=True
 
-    async def _run_simulation(self):
+    async def _run_simulation(self,scenario):
         run_id=str(uuid.uuid4())
         self._sim_run_id=run_id
         started=False
         planner=CalibrationPlanner(error_w=self.calibration_error_w)
+        runner=VirtualCalibrationRunner(self.limit,self.margin,scenario)
         def details():
-            return {"version":VERSION,"algorithm":"measured_midpoint_v1","quality":planner.quality()}
-        plant=SimulatedPlant()
+            return {"version":VERSION,"algorithm":"measured_midpoint_v1","quality":planner.quality(),
+                    "virtual_safety":runner.details(),"fault_test_result":self._sim_test_result}
+        status="failed"
+        reason=""
+        fault_code=None
+        cancelled=False
+        curves=None
         try:
             await self._db(self.db.begin_simulation,run_id,time.time(),details())
             started=True
             while not self._stop_sim and (target:=planner.next_target()) is not None:
-                rows,command=plant.window(target,self.limit,self.margin)
-                point=planner.accept(target,rows,command)
-                await self._db(self.db.simulation_point,run_id,target.phase,target.stage,target.percentage,point,rows)
-                self._sim_count+=1; self._sim_phase=target.phase
-                self._sim_stage=target.stage; self._sim_target=target.percentage
+                self._sim_phase=target.phase;self._sim_stage=target.stage;self._sim_target=target.percentage
                 self._publish()
-                # Yield so the observer and abort button remain responsive. Virtual time only.
+                rows,command,safety=runner.measure(target,lambda:self._stop_sim or self._closing)
+                point=planner.accept(target,rows,command)
+                point["virtual_safety"]=safety
+                await self._db(self.db.simulation_point,run_id,target.phase,target.stage,target.percentage,point,rows)
+                self._sim_count+=1
+                self._publish()
+                # Yield to the real, read-only observer. All sequencer ticks
+                # were virtual and no HA actuator API was involved.
                 await asyncio.sleep(.035)
-            plant.off()
-            if self._stop_sim:
-                await self._db(self.db.end_simulation,run_id,time.time(),"aborted","Manual stop or unload",None,details())
-                self._sim_status="aborted"
-            else:
-                await self._db(self.db.end_simulation,run_id,time.time(),"completed","",planner.curves(),details())
-                self._sim_status="completed"
+            if self._stop_sim or self._closing:
+                raise VirtualAbort()
+            curves=planner.curves()
+            status="completed"
         except asyncio.CancelledError:
-            if started:
-                await self._db(self.db.end_simulation,run_id,time.time(),"aborted","Cancelled",None,details())
-            self._sim_status="aborted"
-            raise
+            status="aborted";reason="Cancelled";fault_code="cancelled";cancelled=True
+        except VirtualAbort as exc:
+            status="aborted";reason=str(exc);fault_code=exc.code
+        except VirtualFault as exc:
+            status="failed";reason=str(exc);fault_code=exc.code
         except Exception as exc:
-            self._sim_status="failed"
-            self._sim_error=str(exc)[:180]
-            if started:
-                try:
-                    await self._db(self.db.end_simulation,run_id,time.time(),"failed",self._sim_error,None,details())
-                except Exception:
-                    _LOGGER.exception("Could not finalize simulated calibration")
+            status="failed";reason=str(exc)[:180];fault_code="simulation_error"
             _LOGGER.exception("Simulation failed")
         finally:
+            # Final all-phase zero attempt even after timeout, cancellation,
+            # failed measurement or database error. Pure virtual operations.
+            runner.fault=fault_code
+            try:
+                off_confirmed=runner.shutdown()
+            except Exception:
+                off_confirmed=False
+                runner.shutdown_result={"status":"unconfirmed","reason":"virtual_cleanup_error"}
+                _LOGGER.exception("Virtual cleanup failed")
+            if not off_confirmed:
+                status="failed"
+                reason=(reason+"; " if reason else "")+"Shutdown unconfirmed (simulation)"
+            if scenario != "normal":
+                expected={"overtemperature":("overtemperature",True),
+                          "communication_loss":("communication_loss",False)}[scenario]
+                if fault_code in ("manual_abort","cancelled"):
+                    self._sim_test_result="incomplete"
+                elif fault_code==expected[0] and off_confirmed==expected[1] and runner.plant.fault_injected:
+                    self._sim_test_result="passed"
+                else:
+                    self._sim_test_result="failed"
+            if started:
+                try:
+                    await self._db(self.db.end_simulation,run_id,time.time(),status,reason,
+                                   curves if status=="completed" else None,details())
+                except Exception:
+                    status="failed";reason="Database finalization failed"
+                    if scenario!="normal":
+                        self._sim_test_result="failed"
+                    _LOGGER.exception("Could not finalize simulated calibration")
+            self._sim_error=reason[:180];self._sim_status=status
+            self._sim_shutdown="confirmed" if off_confirmed else "unconfirmed"
+            self._sim_safety=runner.details()
             self._sim_quality=planner.quality()
             self._sim_stage="idle"; self._sim_phase=None; self._sim_target=None
             self._publish()
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def stop(self):
         self._closing=True

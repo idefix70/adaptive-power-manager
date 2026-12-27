@@ -1,7 +1,7 @@
 """Integration constants. Device-specific entity IDs reside in the local config entry."""
 DOMAIN = "adaptive_power_manager"
 NAME = "Adaptive Power Manager"
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 PHASES = (1, 2, 3)
 REQUIRED_PHASE = ("slp", "ilp", "wp", "ap", "vp")
 OPTIONAL_PHASE = ("rp", "lfp")
@@ -18,7 +18,7 @@ MAX_TEMPERATURE_MAX_AGE = 300
 DEFAULT_CALIBRATION_ERROR_W = 10.0
 MIN_CALIBRATION_ERROR_W = 1.0
 MAX_CALIBRATION_ERROR_W = 100.0
-# First native preview cannot issue actuator calls. No UI/option can override this.
+# Safety preview cannot issue actuator calls. No UI/option can override this.
 LIVE_CALIBRATION_SUPPORTED = False
 DEFAULT_TEMP_LIMIT = 95.0
 DEFAULT_TEMP_MARGIN = 2.0

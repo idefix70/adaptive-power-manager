@@ -19,7 +19,8 @@ sys.modules[PACKAGE]=pkg
 from adaptive_power_manager.const import *
 from adaptive_power_manager.telemetry import reading, preflight
 from adaptive_power_manager.observer import Observer
-from adaptive_power_manager.calibration import CalibrationPlanner, SimulatedPlant
+from adaptive_power_manager.calibration import CalibrationPlanner, SimulatedPlant, Target, SETTLE_S, WINDOW_S
+from adaptive_power_manager.calibration_runner import VirtualCalibrationRunner, VirtualPlant, VirtualFault, VirtualAbort, ZERO_ATTEMPTS
 from adaptive_power_manager.calibration_core import COARSE, midpoint, assess_probe
 from adaptive_power_manager.database import Database
 
@@ -266,6 +267,135 @@ class CalibrationTests(unittest.TestCase):
             with sqlite3.connect(db.calibration) as con:
                 self.assertEqual(con.execute("select count(*) from calibration_curves").fetchone()[0],0)
 
+class VirtualRunnerTests(unittest.TestCase):
+    def test_normal_point_zero_feedback_settle_and_window(self):
+        runner=VirtualCalibrationRunner(95,2)
+        rows,command,details=runner.measure(Target(2,50,"coarse"),lambda:False)
+        self.assertEqual(len(rows),WINDOW_S+1)
+        self.assertEqual(details["feedback_confirmed_t"],command+1)
+        self.assertEqual(rows[0]["t"]-details["feedback_confirmed_t"],SETTLE_S)
+        self.assertEqual(rows[-1]["t"]-rows[0]["t"],WINDOW_S)
+        self.assertTrue(all(r["slp"]==50 and r["ilp"]==50 and r["mode"]=="simulation" for r in rows))
+        self.assertEqual(details["shutdown"]["status"],"confirmed")
+        self.assertEqual(runner.plant.levels,{1:0,2:0,3:0})
+        commands=runner.plant.commands
+        self.assertEqual([(p,v) for _,p,v in commands[:3]],[(1,0),(2,0),(3,0)])
+        self.assertEqual([(p,v) for _,p,v in commands if v>0],[(2,50)])
+        self.assertEqual([(p,v) for _,p,v in commands[-3:]],[(1,0),(2,0),(3,0)])
+
+    def test_manual_abort_during_virtual_measurement(self):
+        runner=VirtualCalibrationRunner(95,2)
+        with self.assertRaises(VirtualAbort):
+            runner.measure(Target(1,50,"coarse"),lambda:runner.plant.clock>=25)
+        self.assertTrue(runner.shutdown())
+        self.assertFalse(any(runner.plant.levels.values()))
+
+    def test_overtemperature_detected_during_window_and_off_confirmed(self):
+        runner=VirtualCalibrationRunner(95,2,"overtemperature")
+        with self.assertRaisesRegex(VirtualFault,"overtemperature"):
+            runner.measure(Target(1,50,"coarse"),lambda:False)
+        self.assertTrue(runner.plant.fault_injected)
+        self.assertTrue(runner.shutdown())
+        self.assertFalse(any(runner.plant.levels.values()))
+
+    def test_communication_loss_during_window_never_false_off_confirmation(self):
+        runner=VirtualCalibrationRunner(95,2,"communication_loss")
+        with self.assertRaisesRegex(VirtualFault,"communication_loss"):
+            runner.measure(Target(3,50,"coarse"),lambda:False)
+        start=len(runner.plant.commands)
+        self.assertFalse(runner.shutdown())
+        self.assertEqual(runner.shutdown_result["status"],"unconfirmed")
+        # Every zero command is still attempted, even if preceding commands fail.
+        self.assertEqual([(p,v) for _,p,v in runner.plant.commands[start:]],
+                         [(p,0) for _ in range(ZERO_ATTEMPTS) for p in PHASES])
+        self.assertEqual(runner.plant.levels[3],50) # virtual loss demonstrated, not claimed safe
+
+    def test_feedback_timeout_and_cleanup(self):
+        class NoFeedback(VirtualPlant):
+            def sample(self):
+                rows=super().sample()
+                for r in rows.values(): r["ilp"]=0
+                return rows
+        runner=VirtualCalibrationRunner(95,2,fixture=NoFeedback())
+        with self.assertRaisesRegex(VirtualFault,"feedback_timeout"):
+            runner.measure(Target(1,50,"coarse"),lambda:False)
+        self.assertTrue(runner.shutdown())
+        self.assertFalse(any(runner.plant.levels.values()))
+
+    def test_unexpected_phase_and_limit_abort(self):
+        class UnexpectedPhase(VirtualPlant):
+            def sample(self):
+                rows=super().sample()
+                if self.levels[1]>0: rows[2]["slp"]=1
+                return rows
+        class ExcessPower(VirtualPlant):
+            def sample(self):
+                rows=super().sample()
+                if self.levels[1]>0: rows[1]["wp"]=9999
+                return rows
+        for fixture,code in ((UnexpectedPhase(),"unexpected_active_phase"),
+                             (ExcessPower(),"virtual_electrical_limit")):
+            runner=VirtualCalibrationRunner(95,2,fixture=fixture)
+            with self.assertRaisesRegex(VirtualFault,code):
+                runner.measure(Target(1,50,"coarse"),lambda:False)
+            self.assertTrue(runner.shutdown())
+
+    def test_repeated_zero_evidence_is_not_confirmation(self):
+        class OldReports(VirtualPlant):
+            def sample(self):
+                rows=super().sample()
+                for r in rows.values():
+                    r["reports"]={k:1 for k in r["reports"]}
+                return rows
+        runner=VirtualCalibrationRunner(95,2,fixture=OldReports())
+        with self.assertRaisesRegex(VirtualFault,"shutdown_unconfirmed"):
+            runner.measure(Target(1,50,"coarse"),lambda:False)
+        self.assertFalse(any(v>0 for _,_,v in runner.plant.commands))
+
+    def test_stuck_virtual_output_never_confirmation(self):
+        class StuckOutput(VirtualPlant):
+            def command(self,p,value):
+                if value==0 and self.levels[p]>0:
+                    self.commands.append((self.clock,p,value))
+                    return self.clock
+                return super().command(p,value)
+        runner=VirtualCalibrationRunner(95,2,fixture=StuckOutput())
+        with self.assertRaisesRegex(VirtualFault,"shutdown_unconfirmed"):
+            runner.measure(Target(1,50,"coarse"),lambda:False)
+        self.assertFalse(runner.shutdown())
+        self.assertEqual(runner.plant.levels[1],50)
+        self.assertEqual(runner.shutdown_result["status"],"unconfirmed")
+
+    def test_invalid_temperature_report_blocks_before_command(self):
+        class NoTempReport(VirtualPlant):
+            def sample(self):
+                rows=super().sample()
+                rows[1]["reports"]["top"]=-100
+                return rows
+        runner=VirtualCalibrationRunner(95,2,fixture=NoTempReport())
+        with self.assertRaisesRegex(VirtualFault,"stale_or_invalid_temperature"):
+            runner.measure(Target(1,50,"coarse"),lambda:False)
+        self.assertFalse(any(v>0 for _,_,v in runner.plant.commands))
+        self.assertTrue(runner.shutdown())
+
+    def test_database_rejects_nonvirtual_points_and_unconfirmed_completion(self):
+        with tempfile.TemporaryDirectory() as td:
+            db=Database(td);db.initialize();db.begin_simulation("r",0)
+            with self.assertRaises(ValueError):
+                db.simulation_point("r",1,"coarse",0,{},[{"mode":"live"}])
+            with self.assertRaises(ValueError):
+                db.end_simulation("r",1,"completed",curves={1:[],2:[],3:[]},
+                                  details={"virtual_safety":{"shutdown":{"status":"unconfirmed"}}})
+            db.end_simulation("r",2,"failed")
+            db.begin_simulation("new",3,{"virtual_safety":{"shutdown":{"status":"not_checked"}}})
+            with self.assertRaises(ValueError):
+                db.end_simulation("new",4,"completed",curves={1:[],2:[],3:[]})
+            db.end_simulation("new",5,"failed")
+            with sqlite3.connect(db.calibration) as c:
+                self.assertEqual(c.execute("select count(*) from calibration_points").fetchone()[0],0)
+                self.assertEqual(c.execute("select count(*) from calibration_curves").fetchone()[0],0)
+                self.assertEqual(c.execute("select count(*) from current_live_curve").fetchone()[0],0)
+
 def install_fake_ha():
     # Minimal API boundaries only; not a claim about actual Home Assistant execution.
     for name in ("homeassistant","homeassistant.core","homeassistant.helpers",
@@ -336,15 +466,54 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager.data["calibration_status"],"completed")
         self.assertEqual(self.manager.data["calibration_quality_status"],"checked")
         self.assertEqual(self.manager.data["calibration_count"],123)
+        self.assertEqual(self.manager.data["calibration_shutdown"],"confirmed")
+        self.assertEqual(self.manager.data["calibration_fault_test_result"],"idle")
         self.assertEqual(self.manager.data["live_calibration"],"locked")
         with sqlite3.connect(self.manager.db.calibration) as con:
             self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
             details=json.loads(con.execute("select details_json from calibration_runs").fetchone()[0])
             self.assertEqual(details["version"],VERSION)
             self.assertEqual(details["quality"]["status"],"checked")
+            self.assertEqual(details["virtual_safety"]["shutdown"]["status"],"confirmed")
+            self.assertEqual(details["virtual_safety"]["scenario"],"normal")
             self.assertEqual(con.execute("select count(*) from calibration_points").fetchone()[0],123)
             check=json.loads(con.execute("select summary_json from calibration_points where stage='check' limit 1").fetchone()[0])
             self.assertIn("interpolation_check",check)
+
+    async def test_persistence_failure_still_confirms_virtual_shutdown(self):
+        def fail(*args):
+            raise OSError("synthetic database failure")
+        self.manager.db.simulation_point=fail
+        with self.assertLogs("adaptive_power_manager.manager",level="ERROR"):
+            self.assertTrue(await self.manager.start_simulation())
+            await asyncio.wait_for(self.manager._sim_task,10)
+        data=self.manager.data
+        self.assertEqual(data["calibration_status"],"failed")
+        self.assertEqual(data["calibration_shutdown"],"confirmed")
+        self.assertEqual(data["calibration_virtual_safety"]["fault"],"simulation_error")
+        with sqlite3.connect(self.manager.db.calibration) as con:
+            self.assertEqual(con.execute("select count(*) from calibration_curves").fetchone()[0],0)
+            self.assertEqual(con.execute("select status from calibration_runs").fetchone()[0],"failed")
+
+    async def test_virtual_fault_scenarios_store_no_curves(self):
+        for scenario,wanted in (("overtemperature","confirmed"),("communication_loss","unconfirmed")):
+            self.assertTrue(await self.manager.start_simulation(scenario))
+            self.assertFalse(await self.manager.start_simulation("normal"))
+            await asyncio.wait_for(self.manager._sim_task,10)
+            data=self.manager.data
+            self.assertEqual(data["calibration_status"],"failed")
+            self.assertEqual(data["calibration_shutdown"],wanted)
+            self.assertEqual(data["calibration_fault_test_result"],"passed")
+            self.assertEqual(data["calibration_quality_status"],"incomplete")
+            self.assertEqual(data["live_calibration"],"locked")
+            with sqlite3.connect(self.manager.db.calibration) as con:
+                rid=self.manager._sim_run_id
+                details=json.loads(con.execute("select details_json from calibration_runs where id=?",(rid,)).fetchone()[0])
+                self.assertEqual(details["virtual_safety"]["scenario"],scenario)
+                self.assertEqual(details["virtual_safety"]["shutdown"]["status"],wanted)
+                self.assertEqual(details["fault_test_result"],"passed")
+                self.assertEqual(con.execute("select count(*) from calibration_curves where run_id=?",(rid,)).fetchone()[0],0)
+                self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
 
     async def test_thermal_reporting_aged_but_electric_checks_unchanged(self):
         self.manager.boot_wall=time.time()-100
@@ -377,10 +546,11 @@ class PackageTests(unittest.TestCase):
         for lang in ("de","en"):
             trans=json.loads((root/"translations"/f"{lang}.json").read_text())
             self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure"})
-            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort"})
+            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss"})
             self.assertTrue({"temperature_max_age_s","calibration_error_w"}<=set(trans["config"]["step"]["context"]["data"]))
             self.assertTrue({"check","refine"}<=set(trans["entity"]["sensor"]["calibration_stage"]["state"]))
             self.assertEqual(set(trans["entity"]["sensor"]["calibration_quality_status"]["state"]),{"idle","incomplete","checked","limited"})
+            self.assertEqual(set(trans["entity"]["sensor"]["calibration_shutdown"]["state"]),{"idle","in_progress","confirmed","unconfirmed"})
         self.assertTrue((ROOT/"hacs.json").exists())
     def test_no_physical_service_path(self):
         self.assertFalse(LIVE_CALIBRATION_SUPPORTED)

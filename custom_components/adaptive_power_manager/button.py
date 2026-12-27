@@ -1,4 +1,4 @@
-"""The only two control buttons manage a simulation, never physical loads."""
+"""Every control button runs or stops a virtual simulation only."""
 from homeassistant.components.button import ButtonEntity
 from .entity import APMEntity
 
@@ -10,8 +10,12 @@ class APMButton(APMEntity,ButtonEntity):
     async def async_press(self):
         if self._key=="simulation_start":
             await self.coordinator.start_simulation()
-        else:
+        elif self._key=="simulation_abort":
             await self.coordinator.abort_simulation()
+        elif self._key=="simulation_overtemperature":
+            await self.coordinator.start_simulation("overtemperature")
+        elif self._key=="simulation_communication_loss":
+            await self.coordinator.start_simulation("communication_loss")
 
 async def async_setup_entry(hass,entry,async_add_entities):
-    async_add_entities([APMButton(entry.runtime_data,key) for key in ("simulation_start","simulation_abort")])
+    async_add_entities([APMButton(entry.runtime_data,key) for key in ("simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss")])

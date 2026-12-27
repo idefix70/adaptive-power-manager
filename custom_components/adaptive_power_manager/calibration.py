@@ -137,6 +137,18 @@ class CalibrationPlanner:
             raise ValueError("Incomplete calibration")
         return {p:make_curve(self.points[p],DEFAULT_CALIBRATION_ERROR_W) for p in PHASES}
 
+def synthetic_phase_sample(phase, level, t, voltage, bottom=45., top=65.):
+    """Single synthetic sample shared by the planner fixture and sequencer."""
+    fraction=max(0.,min(1.,(level-(12+3*phase))/(77-2*phase)))
+    power=(1800+100*phase)*(fraction*fraction*(3-2*fraction))
+    actual=power*(voltage/230)**2
+    keys=("slp","ilp","wp","ap","vp","bottom","top")
+    return dict(t=t,slp=level,ilp=level,wp=actual,
+                ap=math.sqrt(max(0,actual)/(voltage**2/(1800+100*phase))),
+                vp=voltage,bottom=bottom,top=top,reports={k:t for k in keys},
+                mode="simulation")
+
+
 class SimulatedPlant:
     """Synthetic resistive example with different onset and saturation per phase."""
     def __init__(self):
@@ -153,21 +165,15 @@ class SimulatedPlant:
         self.levels[target.phase]=target.percentage
         command=self.time
         p=target.phase; x=target.percentage
-        fraction=max(0.,min(1.,(x-(12+3*p))/(77-2*p)))
-        # Example only: no user device rating or actual measurement.
-        power=(1800+100*p)*(fraction*fraction*(3-2*fraction))
         rows=[]
         for i in range(SETTLE_S,SETTLE_S+WINDOW_S+1):
             t=command+i
             voltage=230+0.15*math.sin(i/9)
-            actual=power*(voltage/230)**2
             bottom,top=45.,65.
             if max(bottom,top)>=limit-margin:
                 raise ValueError("Synthetic temperature stop")
             if any(self.levels[k]!=0 for k in PHASES if k!=p):
                 raise ValueError("Synthetic interlock violation")
-            keys=("slp","ilp","wp","ap","vp")
-            rows.append(dict(t=t,slp=x,ilp=x,wp=actual,ap=math.sqrt(max(0,actual)/(voltage**2/(1800+100*p))),
-                vp=voltage,bottom=bottom,top=top,reports={k:t for k in keys},mode="simulation"))
+            rows.append(synthetic_phase_sample(p,x,t,voltage,bottom,top))
         self.time=rows[-1]["t"]
         return rows,command

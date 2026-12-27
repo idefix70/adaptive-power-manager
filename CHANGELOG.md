@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 – Virtual safety preview
+- Read-only release; actual actuation remains unavailable and cannot be enabled through configuration.
+- Virtual sequencer: zero verification before and after each point, post-command feedback confirmation, settling and stable measurement window; all virtual phases and temperature channels monitored.
+- Two explicit fault-injection buttons for virtual overtemperature and communication loss. Never claim a successful shutdown without fresh zero feedback from all three virtual phases.
+- Record per-point and run-level virtual safety results, including unsuccessful shutdown; no curve is published for incomplete or failed runs.
+- Existing observer, calibration datasets and v0.1.1 adaptive planner retained.
+- Physical calibration is blocked pending independently verified automatic thermal protection, communication-failure behavior, electrical limits and interlock.
+
 ## 0.1.1 – Measured adaptive refinement
 - Coarse sweep plus midpoint validation of all intervals; recursively refine based on measured interpolation residual, local variability, grid and budget.
 - Configurable interpolation error (default 10 W); persist measured checks and explicit accuracy limitations.
