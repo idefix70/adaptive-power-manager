@@ -1,4 +1,4 @@
-"""Native HA polling and local asynchronous lifecycle; no actuator service calls."""
+"""Native observer, virtual simulations and separately gated live controller."""
 from __future__ import annotations
 import asyncio
 from datetime import timedelta
@@ -18,6 +18,7 @@ from .observer import Observer
 from .telemetry import reading, preflight
 from .calibration import CalibrationPlanner
 from .calibration_runner import VirtualCalibrationRunner, VirtualFault, VirtualAbort, SCENARIOS
+from .live_controller import LiveController
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ class Manager(DataUpdateCoordinator):
         self._db_lock=asyncio.Lock()
         self._pending=None
         self._unsub=None
+        self._stop_unsub=None
         self._closing=False
         self._sim_task=None
         self._stop_sim=False
@@ -63,6 +65,7 @@ class Manager(DataUpdateCoordinator):
         self._last_ages={"bottom":None,"top":None}
         self._temperature_status={"bottom":"waiting_for_report","top":"waiting_for_report"}
         self._sim_run_id=None
+        self.live=LiveController(self,fingerprint)
 
     async def _db(self,func,*args):
         async with self._db_lock:
@@ -75,7 +78,15 @@ class Manager(DataUpdateCoordinator):
             "electric_max_age_s":ELECTRIC_MAX_AGE,"temperature_max_age_s":self.temperature_max_age,
             "calibration_error_w":self.calibration_error_w})
         await self._poll(None)
+        await self.live.setup()
+        self._publish()
         self._unsub=async_track_time_interval(self.hass,self._poll,timedelta(seconds=POLL_SECONDS))
+        bus=getattr(self.hass,"bus",None)
+        if bus is not None:
+            self._stop_unsub=bus.async_listen_once("homeassistant_stop",self._on_ha_stop)
+
+    async def _on_ha_stop(self,_event):
+        await self.stop()
 
     def _publish(self):
         # Exposed attributes deliberately avoid raw entity IDs and per-second report ages.
@@ -95,7 +106,7 @@ class Manager(DataUpdateCoordinator):
             calibration_quality_status=(self._sim_quality["status"] if self._sim_status=="completed" and self._sim_quality
                                         else "idle" if self._sim_status=="idle" else "incomplete"),
             calibration_error_w=self.calibration_error_w,temperature_max_age_s=self.temperature_max_age,
-            live_calibration="locked"))
+            **self.live.data()))
 
     async def _flush_pending(self):
         if self._pending is None:
@@ -147,8 +158,9 @@ class Manager(DataUpdateCoordinator):
             self._publish()
 
     async def start_simulation(self,scenario="normal"):
-        if scenario not in SCENARIOS or self._closing or self._sim_task is not None and not self._sim_task.done():
+        if scenario not in SCENARIOS or self._closing or self.live.busy or self._sim_task is not None and not self._sim_task.done():
             return False
+        self.live.armed_until=0
         self._stop_sim=False
         self._sim_status="running"; self._sim_count=0; self._sim_stage="coarse"
         self._sim_phase=None; self._sim_target=None; self._sim_error=""; self._sim_quality=None
@@ -245,11 +257,19 @@ class Manager(DataUpdateCoordinator):
             raise asyncio.CancelledError
 
     async def stop(self):
+        if self._closing:
+            # Shutdown/reload callbacks can overlap; let the owned task finish.
+            await self.live.stop()
+            return
         self._closing=True
+        if self._stop_unsub:
+            self._stop_unsub()
+            self._stop_unsub=None
         if self._unsub:
             self._unsub()
             self._unsub=None
         self._stop_sim=True
+        await self.live.stop()
         if self._sim_task and not self._sim_task.done():
             await self._sim_task
         async with self._poll_lock:

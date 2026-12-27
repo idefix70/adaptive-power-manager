@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Phase L1 – Entitäten zuordnen",
-        "description": "Wähle die vorhandenen Entitäten dieser Phase. Die Integration liest sie nur; sie kann keine Sollwerte schreiben.",
+        "description": "Vorhandene Entitäten dieser Phase zuordnen. Reale Befehle erfolgen ausschließlich nach gesonderter Konfiguration und manueller Freigabe.",
         "data": {
           "slp": "Sollwert SLP (%)",
           "ilp": "Rückmeldung ILP (%)",
@@ -16,7 +16,7 @@
       },
       "reconfigure": {
         "title": "Phase L1 – Entitäten zuordnen",
-        "description": "Wähle die vorhandenen Entitäten dieser Phase. Die Integration liest sie nur; sie kann keine Sollwerte schreiben.",
+        "description": "Vorhandene Entitäten dieser Phase zuordnen. Reale Befehle erfolgen ausschließlich nach gesonderter Konfiguration und manueller Freigabe.",
         "data": {
           "slp": "Sollwert SLP (%)",
           "ilp": "Rückmeldung ILP (%)",
@@ -29,7 +29,7 @@
       },
       "phase2": {
         "title": "Phase L2 – Entitäten zuordnen",
-        "description": "Wähle die vorhandenen Entitäten dieser Phase. Die Integration liest sie nur; sie kann keine Sollwerte schreiben.",
+        "description": "Vorhandene Entitäten dieser Phase zuordnen. Reale Befehle erfolgen ausschließlich nach gesonderter Konfiguration und manueller Freigabe.",
         "data": {
           "slp": "Sollwert SLP (%)",
           "ilp": "Rückmeldung ILP (%)",
@@ -42,7 +42,7 @@
       },
       "phase3": {
         "title": "Phase L3 – Entitäten zuordnen",
-        "description": "Wähle die vorhandenen Entitäten dieser Phase. Die Integration liest sie nur; sie kann keine Sollwerte schreiben.",
+        "description": "Vorhandene Entitäten dieser Phase zuordnen. Reale Befehle erfolgen ausschließlich nach gesonderter Konfiguration und manueller Freigabe.",
         "data": {
           "slp": "Sollwert SLP (%)",
           "ilp": "Rückmeldung ILP (%)",
@@ -55,7 +55,7 @@
       },
       "context": {
         "title": "Pufferspeicher und Netzfrequenz",
-        "description": "Beide Temperatursensoren müssen °C liefern. Temperaturgrenze minus Sicherheitsabstand dient hier nur der lesenden Vorprüfung und der Simulation.",
+        "description": "Beide Temperatursensoren müssen °C melden. Echte Kalibrierung ist optional und benötigt eine gesonderte lokale Freigabe.",
         "data": {
           "bottom": "Puffertemperatur unten (°C)",
           "top": "Puffertemperatur oben (°C)",
@@ -63,11 +63,38 @@
           "temperature_limit_c": "Maximale Puffertemperatur (°C)",
           "temperature_margin_c": "Vorsorglicher Sicherheitsabstand (°C)",
           "temperature_max_age_s": "Maximales Meldealter der Puffertemperaturen (s)",
-          "calibration_error_w": "Angestrebter Interpolationsfehler der Kalibrierung (W)"
+          "calibration_error_w": "Angestrebter Interpolationsfehler der Kalibrierung (W)",
+          "live_enabled": "Echte Kalibrierung konfigurieren (noch nicht starten)"
         },
         "data_description": {
           "temperature_max_age_s": "Nur für Beobachter und lesende Vorprüfung; keine hardwareseitige Schutzfunktion.",
           "calibration_error_w": "Ziel für gemessene Kontrollpunkte; bei Messwertstreuung oder Messpunktbudget ggf. nicht erreichbar."
+        }
+      },
+      "live_setup": {
+        "title": "Beaufsichtigte echte Kalibrierung – geprüfte Anlagengrenzen",
+        "description": "Nur fachlich bestätigte Werte eintragen. Die Software ist kein unabhängiger Sicherheitsschutz. Eine Kalibrierung startet erst nach zwei separaten manuellen Tastenaktionen.",
+        "data": {
+          "thermal_protection": "Unabhängige automatische thermische Abschaltung geprüft",
+          "watchdog_manual_reset": "Unabhängige Kommunikationsausfallabschaltung mit manuellem Wiederanlauf geprüft",
+          "approved_full_range": "Betrieb 0 bis 100 % einschließlich aller folgenden Grenzen fachlich geprüft",
+          "exclusive_control": "Andere Regler und schreibende Automationen sicher ausgeschlossen",
+          "supervised_operation": "Manuelle Aufsicht und unabhängige Abschaltmöglichkeit während der Fahrt gewährleistet",
+          "watchdog_timeout_s": "Geprüfte Hardware-Ausfallzeit (s; nur Dokumentation)",
+          "thermal_max_age_s": "Max. Meldealter Temperatur bei Live-Kalibrierung (s)",
+          "max_run_minutes": "Maximale beaufsichtigte Laufzeit (min)",
+          "min_voltage_v1": "L1: Min. Betriebsspannung (V)",
+          "max_voltage_v1": "L1: Max. Betriebsspannung (V)",
+          "max_current_a1": "L1: Max. Betriebsstrom (A)",
+          "max_power_w1": "L1: Max. Betriebswirkleistung (W)",
+          "min_voltage_v2": "L2: Min. Betriebsspannung (V)",
+          "max_voltage_v2": "L2: Max. Betriebsspannung (V)",
+          "max_current_a2": "L2: Max. Betriebsstrom (A)",
+          "max_power_w2": "L2: Max. Betriebswirkleistung (W)",
+          "min_voltage_v3": "L3: Min. Betriebsspannung (V)",
+          "max_voltage_v3": "L3: Max. Betriebsspannung (V)",
+          "max_current_a3": "L3: Max. Betriebsstrom (A)",
+          "max_power_w3": "L3: Max. Betriebswirkleistung (W)"
         }
       }
     },
@@ -77,11 +104,13 @@
       "wrong_domain": "Unpassender Entitätstyp.",
       "entity_missing": "Entität ist in Home Assistant nicht vorhanden.",
       "invalid_margin": "Die Grenze abzüglich des Sicherheitsabstands muss mindestens 20 °C betragen.",
-      "invalid_calibration_error": "Gib eine endliche Zahl zwischen 1 und 100 W ein."
+      "invalid_calibration_error": "Gib eine endliche Zahl zwischen 1 und 100 W ein.",
+      "invalid_live_profile": "Alle Schutzvoraussetzungen bestätigen und gültige Betriebsgrenzen angeben."
     },
     "abort": {
       "single_instance_allowed": "Es ist bereits eine Instanz eingerichtet.",
-      "reconfigure_successful": "Zuordnung aktualisiert."
+      "reconfigure_successful": "Zuordnung aktualisiert.",
+      "live_interlock": "Reale Messfahrt oder Schutzsperre aktiv. Erst unabhängig abschalten und die Sperre nach manueller Prüfung klären."
     }
   },
   "entity": {
@@ -150,13 +179,20 @@
           "not_zero": "Nicht alle Phasen aus",
           "temperature_invalid": "Temperaturwert ungültig",
           "temperature_high": "Temperatur zu hoch",
-          "telemetry_ok": "Telemetrie plausibel – Live gesperrt"
+          "telemetry_ok": "Telemetrie plausibel – keine Betriebsfreigabe"
         }
       },
       "live_calibration": {
         "name": "Echte Kalibrierung",
         "state": {
-          "locked": "Gesperrt"
+          "locked": "Gesperrt",
+          "ready": "Bereit – nicht freigegeben",
+          "armed": "60 s manuell freigegeben",
+          "running": "Reale Messfahrt läuft",
+          "completed": "Reale Messfahrt abgeschlossen",
+          "aborted": "Reale Messfahrt abgebrochen",
+          "failed": "Reale Messfahrt fehlgeschlagen",
+          "interlocked": "Schutzsperre – manuelle Prüfung erforderlich"
         }
       },
       "calibration_status": {
@@ -216,6 +252,33 @@
           "failed": "Fehlerverhalten unerwartet",
           "incomplete": "Test nicht abgeschlossen"
         }
+      },
+      "live_stage": {
+        "name": "Echte Kalibrierung – Stufe",
+        "state": {
+          "idle": "Inaktiv",
+          "coarse": "Grobkalibrierung",
+          "check": "Interpolationskontrolle",
+          "refine": "Adaptive Verfeinerung"
+        }
+      },
+      "live_shutdown": {
+        "name": "Echte Kalibrierung – Nullzustand",
+        "state": {
+          "idle": "Nicht geprüft",
+          "in_progress": "Wird geprüft",
+          "confirmed": "Gemessener Nullzustand bestätigt",
+          "unconfirmed": "Nullzustand NICHT bestätigt"
+        }
+      },
+      "live_count": {
+        "name": "Reale Messpunkte"
+      },
+      "live_phase": {
+        "name": "Reale Messphase"
+      },
+      "live_target": {
+        "name": "Realer Sollwert"
       }
     },
     "button": {
@@ -230,6 +293,18 @@
       },
       "simulation_communication_loss": {
         "name": "Sicherheitstest simulieren – Kommunikationsausfall"
+      },
+      "live_arm": {
+        "name": "Echte Kalibrierung 60 s freigeben (noch kein Start)"
+      },
+      "live_start": {
+        "name": "Echte Kalibrierung starten (alle Phasen)"
+      },
+      "live_abort": {
+        "name": "Echte Kalibrierung abbrechen"
+      },
+      "live_recover": {
+        "name": "Nach manueller Anlagenprüfung: AUS prüfen und Sperre zurücksetzen"
       }
     }
   }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 – Optional supervised physical calibration
+- Disabled by default; local verified safety profile, per-phase operating limits without inferred defaults, and two-step 60-second manual start authorization.
+- HA number-service adapter, post-command feedback validation, all-phase zero verification, bounded command/feedback/window checks, and independent physical protection required.
+- Global durable ownership/interlock survives mapping changes and reloads. Outstanding ownership on restart triggers only a best-effort zero request for the original mapping; no resume or automatic unlock.
+- Separate real/synthetic modes, raw telemetry, atomic eligible live curve publication; failed/partial runs do not replace the active curve.
+- No automatic PV control. Tested using fake adapters, not real equipment.
+
 ## 0.2.0 – Virtual safety preview
 - Read-only release; actual actuation remains unavailable and cannot be enabled through configuration.
 - Virtual sequencer: zero verification before and after each point, post-command feedback confirmation, settling and stable measurement window; all virtual phases and temperature channels monitored.

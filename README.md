@@ -2,7 +2,7 @@
 
 Native Home-Assistant-Integration zur schrittweisen Entwicklung einer intelligenten PV-Überschussregelung für drei unabhängig gemessene, modulierbare Heizlasten.
 
-**Version 0.2.0 – Sicherheitsvorschau, ausschließlich lesend.** Diese Version kann keine realen Stellbefehle senden. Die Kalibrierungs- und Sicherheitstest-Schaltflächen steuern ausschließlich eine gekennzeichnete Simulation. Die echte Kalibrierung ist technisch gesperrt; es gibt keinen Aktor-Schreibpfad, auch keine Freigabeoption. Eine automatische PV-Leistungssteuerung ist noch nicht enthalten.
+**Version 0.3.0 – beaufsichtigte echte Kalibrierung (experimentell).** Die Integration bleibt nach Installation oder Update ohne freigegebenes Live-Profil ausschließlich lesend. Virtuelle Tests bleiben verfügbar. Reale Messfahrten sind nur nach Eingabe fachlich geprüfter Grenzen, ausdrücklicher Bestätigung unabhängiger Schutzmaßnahmen und zwei manuellen Tastenaktionen möglich. Eine automatische PV-Leistungssteuerung ist noch nicht enthalten.
 
 ## Installation über den Marketplace
 
@@ -13,9 +13,9 @@ Native Home-Assistant-Integration zur schrittweisen Entwicklung einer intelligen
 3. Integration installieren; für diese Vorschau den Stand des Standardbranches auswählen, falls die Versionsauswahl ihn verlangt.
 4. Über **Einstellungen → Geräte & Dienste → Integration hinzufügen** „Adaptive Power Manager“ auswählen, sofern der Einrichtungsdialog nicht bereits beim Installieren startet. Bei einer Aufforderung von HA die Integration neu laden bzw. HA neu starten.
 5. In vier Dialogschritten die vorhandenen Entitäten zuordnen. Pro Phase werden SLP (number), ILP, WP, AP, VP (sensor) benötigt. RP und LFP sowie die gemeinsame Frequenz sind optional. Beide Temperatursensoren müssen in °C vorliegen. Werden alle optionalen Werte ausgewählt, überwacht das Modul 22 elektrische und 2 thermische Entitäten.
-6. Temperaturobergrenze und Vorsichtsabstand eintragen. 95 °C und 2 °C sind nur voreingestellte Werte für die Vorprüfung, **keine** Aussage über die Eignung einer Anlage. Zusätzlich können das maximale Meldealter der Puffertemperaturen (120 s, einstellbar 15–300 s) und der angestrebte Interpolationsfehler (10 W, einstellbar 1–100 W) konfiguriert werden.
+6. Temperaturobergrenze und Vorsichtsabstand eintragen. 95 °C und 2 °C sind voreingestellte Software-Prüfwerte, **keine** Aussage über die Eignung einer Anlage. Zusätzlich können das maximale Meldealter der Puffertemperaturen (120 s, einstellbar 15–300 s) und der angestrebte Interpolationsfehler (10 W, einstellbar 1–100 W) konfiguriert werden.
 
-**Update von v0.1.x:** Den aktualisierten Standardbranch im Marketplace installieren bzw. aktualisieren und Home Assistant bei Aufforderung neu starten. Die vorhandene Entitätszuordnung und lokalen Datenbanken bleiben erhalten. Die neuen Einstellungen erhalten automatisch ihre Standardwerte; über *Neu konfigurieren* lassen sie sich bei Bedarf anpassen.
+**Update von v0.1.x / v0.2.0:** Den aktualisierten Standardbranch im Marketplace installieren bzw. aktualisieren und Home Assistant bei Aufforderung neu starten. Die vorhandene Entitätszuordnung und lokalen Datenbanken bleiben erhalten. Die Beobachter- und Simulationseinstellungen bleiben erhalten. Echte Kalibrierung bleibt nach dem Update deaktiviert; über *Neu konfigurieren* kann ein Live-Profil eingerichtet werden. Für reale elektrische Betriebsgrenzen gibt es bewusst keine Standardwerte.
 
 Die native Integration benötigt kein AppDaemon und keine Report-Bridge, um ihre eigenen Quellen zu lesen. Eine bereits vorhandene AppDaemon-Lösung kann nach erfolgreichem Vergleich deaktiviert werden. Sie und die vorhandenen Datenbanken werden durch diese Vorschau weder verändert noch importiert. Keine andere schreibende Kalibrierungsautomation parallel betreiben.
 
@@ -28,7 +28,7 @@ Die native Integration benötigt kein AppDaemon und keine Report-Bridge, um ihre
 - Ein zusätzlicher Stabilitätspunkt nach mindestens 60 Sekunden unverändertem Zustand, nur bei wiederholt aktualisierten Quellmeldungen.
 - Fehler, Wiederherstellung und minütliche Heartbeats getrennt protokolliert. Frische Quellzustände werden auch bei Nullbetrieb überwacht.
 - Puffertemperaturen und Differenz als Kontext des Messpunkts; ungültige Temperaturen blockieren die elektrische Erfassung nicht. Keine zusätzliche thermische Zeitreihendatenbank. Die allgemeine Temperaturhistorie wird weiterhin von HA Recorder verwaltet, soweit die Quellen dort aufgezeichnet werden.
-- Read-only Vorprüfung (Nullzustand, Quellenfrische, beide Puffertemperaturen).
+- Lesende Vorprüfung (Nullzustand, Quellenfrische, beide Puffertemperaturen). Die Software kann eine unabhängige Schutzfunktion nicht ersetzen.
 - Manuell start- und abbrechbare **Simulation**, ausschließlich synthetische Daten, mit bestätigtem virtuellem AUS aller Phasen, bestätigter Stellwertrückmeldung, 15 s virtuellem Einschwingen nach Bestätigung, 60 s virtuellem Stabilitätsfenster und neuen Quellzeitstempeln. Beide virtuellen Temperaturwerte und alle drei virtuellen Phasen werden in jedem Simulationsschritt geprüft. Vor und nach jedem Messfenster werden alle drei virtuellen Phasen auf null gesetzt und mit zwei frischen Messvektoren verifiziert.
 
 ### Adaptive Kalibrierung
@@ -42,34 +42,88 @@ Die Streuungszulage berücksichtigt die normalisierten Leistungsbereiche der dre
 
 Das synthetische Beispiel benötigt bei 10 W 123 Messpunkte statt bisher 243. Bei 1 W werden im Beispiel alle 243 Punkte genutzt und noch offene Prüfintervalle als budgetbegrenzt ausgewiesen. Diese Zahlen sind keine Vorhersage für reale Hardware.
 
-### Sicherheitsvorschau (v0.2.0)
+### Virtuelle Sicherheitstests
 
-Die neue Ablaufsteuerung arbeitet ausschließlich auf einer in-memory Testanlage.
-Es gibt keine Home-Assistant-Aktor-Anbindung und keine Möglichkeit, die virtuelle
-Ablaufsteuerung über eine Einstellung auf reale Entitäten umzuschalten.
-Alle elektrischen Grenzen im virtuellen Modell und dessen Zeitgrenzen sind
-ausschließlich Testwerte; sie sind **keine Vorgaben** für eine reale Installation.
+Die virtuellen Szenarien aus v0.2.0 bleiben unverändert getrennt von realen
+Messfahrten. Sie steuern keine Home-Assistant-Entitäten.
 
 | Schaltfläche | Erwarteter Ablauf in der **Simulation** |
 |---|---|
-| Kalibrierung simulieren (alle Phasen) | 123 Punkte bei 10 W im Beispiel; Status „Simulation abgeschlossen“; simulierter AUS-Zustand bestätigt |
-| Sicherheitstest simulieren – Übertemperatur | Virtuelle Übertemperatur während eines Messfensters wird erkannt; Lauf schlägt absichtlich fehl, simulierter AUS-Zustand bestätigt; Fehlerverhalten wie erwartet |
-| Sicherheitstest simulieren – Kommunikationsausfall | Virtuelle Kommunikation fällt aus; Nullbefehle an alle drei virtuellen Ausgänge werden begrenzt versucht; Status fehlgeschlagen, simulierter AUS-Zustand **NICHT bestätigt**; Fehlerverhalten wie erwartet |
-| Simulation abbrechen | Beendet die virtuelle Messfahrt; überprüft alle virtuellen Nullzustände erneut; unvollständige Läufe veröffentlichen keine Kennlinie |
+| Kalibrierung simulieren (alle Phasen) | 123 Punkte bei 10 W im Beispiel; simulierter AUS-Zustand bestätigt |
+| Sicherheitstest simulieren – Übertemperatur | Lauf schlägt absichtlich fehl; simulierter AUS-Zustand bestätigt; Fehlerverhalten wie erwartet |
+| Sicherheitstest simulieren – Kommunikationsausfall | Lauf schlägt absichtlich fehl; simulierter AUS-Zustand **NICHT bestätigt**; Fehlerverhalten wie erwartet |
+| Simulation abbrechen | Beendet die virtuelle Messfahrt und prüft erneut alle virtuellen Nullzustände |
 
-Der Sensor *Sicherheitssimulation – Prüfergebnis* bewertet, ob der absichtlich
-injizierte Fehler wie erwartet behandelt wurde. Beim Kommunikationsausfall
-bedeutet „Fehlerverhalten wie erwartet“ **ausdrücklich nicht**, dass die Ausgänge
-ausgeschaltet wurden: Das Ausfallbeispiel lässt den virtuellen Stellwert aktiv
-und kann keine Abschaltung bestätigen. Das ist genau der Grund für eine
-unabhängige, geprüfte Abschaltung der realen Anlage.
+Die virtuellen Tests weisen weder die Eignung realer Schutzorgane noch die
+Zuverlässigkeit der tatsächlichen Kommunikation nach.
 
-Im Lauf-JSON werden Szenario, virtueller Ablauf, Fehlercode, Ergebnis der
-Nullzustandsprüfung und Ergebnis des Sicherheitstests gespeichert. Auch ein
-Fehler während der Messung oder beim Speichern führt zu einer abschließenden
-virtuellen Nullprüfung. Ein nicht bestätigter Nullzustand verhindert den Abschluss
-als erfolgreicher Lauf; fehlerhafte/unvollständige Läufe erhalten keine
-Kennlinie. Das Feld `current_live_curve` bleibt unverändert leer.
+### Reale Kalibrierung (v0.3.0, experimentell)
+
+**Nur nach fachlicher Freigabe und unter kontinuierlicher Aufsicht.** Die
+Integration darf niemals allein den elektrischen oder thermischen Schutz
+sicherstellen. Eine Fachkraft muss die unabhängigen Schutzfunktionen und die
+zulässige Betriebsweise einschließlich des vollen Stellbereichs prüfen.
+
+1. Über *Neu konfigurieren* an den vorhandenen Entitätszuordnungen vorbeigehen;
+   auf der Kontextseite *Echte Kalibrierung konfigurieren (noch nicht starten)*
+   aktivieren. Auf der zusätzlichen Seite alle tatsächlich erfüllten
+   Sicherheitsvoraussetzungen bestätigen und die bestätigten Betriebsgrenzen
+   pro Phase (min./max. Spannung, max. Strom, max. Wirkleistung) eintragen.
+   Die Sicherungsnennwerte und die Nennleistung eines Geräts ersetzen diese
+   Angaben nicht; es gibt keine vorgegebenen realen elektrischen Grenzen.
+2. Geprüfte Hardware-Watchdog-Zeit, maximale Temperatur-Meldezeit für die
+   zusätzliche Software-Überwachung und maximale beaufsichtigte Laufzeit
+   eintragen. Die Watchdog-Zeit wird dokumentiert, nicht durch Software ersetzt.
+   Eine Überwachung auf fehlenden Modbus-Verkehr erkennt nicht zwingend einen
+   Steuerungsfehler, wenn andere Prozesse noch kommunizieren.
+3. Andere schreibende Regler ausschließen und eine unabhängig wirksame
+   Abschaltung bereithalten; bei einer Störung nicht auf Home Assistant warten.
+   Die beiden Puffertemperaturen müssen frisch und unter Grenze minus
+   Vorsichtsabstand sein. Alle drei Ausgänge müssen bereits null melden.
+4. *Echte Kalibrierung 60 s freigeben (noch kein Start)* drücken. Nur bei
+   erfolgreicher Vorprüfung ist die kurze Freigabe aktiv. Innerhalb dieser
+   Frist separat *Echte Kalibrierung starten (alle Phasen)* drücken. Ein Update,
+   Neustart, Reload oder die Simulation startet niemals eine reale Messfahrt.
+5. Die Messfahrt überwachen. Zu jedem Punkt werden ausschließlich die
+   zugeordneten SLP-Number-Entitäten über die HA-Aktion `number.set_value`
+   angesprochen. Die Sollwert-Entitäten müssen 0–100 % und die 0,5-Prozentpunkte-
+   Rasterung unterstützen. Vor und nach jedem Punkt werden alle drei Phasen
+   auf null gesetzt und zwei neue post-command Messvektoren mit SLP, ILP, WP,
+   AP und VP überprüft. Die Nullprüfung nutzt Messwerttoleranzen und bestätigt
+   **keine physische Trennung**. Während einer Messung werden alle Phasen,
+   die Temperaturen, Meldealter, der bestätigte Sollwert, tatsächliche
+   Rückmeldung und die geprüften Grenzen überwacht. Nach Rückmeldebestätigung
+   folgen 15 s Einschwingen und mindestens 60 s Messfenster mit neuen Meldungen;
+   unzureichende oder instabile Daten führen zum Abbruch, nicht zu einem
+   automatisch wiederholten Heizversuch.
+6. *Echte Kalibrierung abbrechen* beendet die Messfahrt mit einem begrenzten
+   Nullsetz-/Prüfversuch. Bei nicht bestätigtem Nullzustand, unklarer
+   Stellbefehlsausführung, unerwartetem Fehler oder unterbrochener Messfahrt
+   bleibt die Anlage softwareseitig für weitere Messfahrten gesperrt.
+   Die unabhängige Abschaltung muss in solchen Fällen wirksam sein bzw.
+   manuell erfolgen. Eine erfolgreiche Software-Nullprüfung allein beweist
+   keine elektrische Sicherheit. Erst nach manueller Anlagenprüfung durch
+   eine geeignete Person darf *Nach manueller Anlagenprüfung: AUS prüfen
+   und Sperre zurücksetzen* benutzt werden. Diese Taste sendet nur Nullwerte,
+   prüft die Rückmeldung und schaltet die Hardware **nicht** wieder ein.
+
+Der Ablauf speichert vor dem ersten Stellbefehl eine persistente
+Besitz-/Sperrmarkierung in `live_guard.db`. Ein Zeiger in der Datenbank wird
+nur nach abgeschlossener, geprüfter echter Messfahrt und bestätigtem
+Nullzustand atomar aktualisiert. Unvollständige Läufe bleiben als Diagnose
+gespeichert, aber erhalten keine Kennlinie. Bei begrenzter Interpolationsgüte
+werden fertige Kandidaten gespeichert, ohne die aktuelle Live-Kennlinie
+zu ersetzen. Es findet keine automatische Leistungsregelung statt.
+
+Nach einem Neustart mit offener Besitzmarkierung wird **nicht** weitergefahren.
+Bei identischer Zuordnung versucht die Integration lediglich, alle drei
+ehemals übernommenen Ausgänge auf null zu setzen. Auch bei bestätigtem
+Nullzustand bleibt die Schutzsperre bis zur manuellen Prüfung bestehen.
+Ein HA-/Netz-/Kommunikationsausfall kann die Software-Nullsetzung verhindern;
+darum sind die unabhängigen Schutzmaßnahmen zwingend. Für eine abweichende
+Entitätszuordnung wird kein automatischer Nullbefehl gesendet und das
+Interlock bleibt bestehen. Datei `live_guard.db` nicht entfernen oder als
+Umgehung einer Schutzsperre ändern.
 
 ## Datenhaltung
 
@@ -78,9 +132,9 @@ Die Integration speichert Daten lokal in `<HA-Konfiguration>/adaptive_power_mana
 | Datei | Inhalt |
 |---|---|
 | `observer.db` | `phase_samples`, `diagnostic_events`, `observer_runs` |
-| `calibration.db` | Simulationsläufe, Punkte und Kennlinien; ab v0.1.1 zusätzlich Prüfdetails im Punkt- und Lauf-JSON; live-Kennlinienzeiger bleibt leer |
+| `calibration.db` | Getrennt gekennzeichnete Simulations- und reale Läufe, Messpunkte, Kennlinien und Prüfdaten; nur geprüfte reale Läufe können den Live-Kennlinienzeiger aktualisieren |
 
-Der Zuordnungs-Hash verhindert, dass verschiedene Hardware-Zuordnungen versehentlich zusammengeführt werden. Bei Updates oder derselben Zuordnung bleiben die Daten erhalten. v0.1.1 ergänzt bestehende Kalibrierungsläufe um eine optionale JSON-Spalte (`details_json`); alte Läufe bleiben unverändert und werden nicht rückwirkend als geprüft ausgegeben. Bei einer geänderten Zuordnung wird ein neues Verzeichnis verwendet; das alte wird nicht gelöscht. Beim Neustart werden unterbrochene Simulationen als unterbrochen markiert und **nicht** fortgesetzt. Die Zähler auf den Statusentitäten beziehen sich auf die aktuelle Laufzeit.
+Der Zuordnungs-Hash verhindert, dass verschiedene Hardware-Zuordnungen versehentlich zusammengeführt werden. Bei Updates oder derselben Zuordnung bleiben die Daten erhalten. v0.1.1 ergänzt bestehende Kalibrierungsläufe um eine optionale JSON-Spalte (`details_json`); alte Läufe bleiben unverändert und werden nicht rückwirkend als geprüft ausgegeben. Bei einer geänderten Zuordnung wird ein neues Verzeichnis verwendet; das alte wird nicht gelöscht. Beim Neustart werden unterbrochene Simulationen und reale Läufe als unterbrochen markiert und **nicht** fortgesetzt. Die übergeordnete Datei `<HA-Konfiguration>/adaptive_power_manager/live_guard.db` enthält ausschließlich die persistente Übernahme-/Schutzsperre, auch unabhängig vom Zuordnungs-Hash. Die Zähler auf den Statusentitäten beziehen sich auf die aktuelle Laufzeit.
 
 Es gibt keine Übertragung von Messwerten, Entitäts-IDs, Temperaturen, Zugangsdaten oder Datenbanken an GitHub oder andere Server. Quellmeldungen werden durch Vergleich der Originalzeitstempel im Sekundentakt beobachtet; der gespeicherte Zähler entspricht **nicht** der exakten Anzahl aller HA-Ereignisse. `last_reported` beschreibt eine HA-Schreibmeldung; die tatsächliche Frequenz und Zuverlässigkeit der Geräte muss vor einer späteren Live-Kalibrierung geprüft werden.
 
@@ -88,18 +142,27 @@ Es gibt keine Übertragung von Messwerten, Entitäts-IDs, Temperaturen, Zugangsd
 
 1. Heizlasten unverändert lassen. Mindestens 10–15 Minuten laufen lassen.
 2. Gerät „Adaptive Power Manager“ öffnen. Diagnosen ggf. unter den deaktivierten/diagnostischen Entitäten anzeigen.
-3. Erwartet: Observer-Status „Überwacht“, frische elektrische Entitäten 22/22 (wenn alle zugeordnet), beide Temperatursensoren frisch, keine Phasenmesspunkte bei dauerhaft null; Live-Kalibrierung „Gesperrt“.
-4. Die Taste **Kalibrierung simulieren (alle Phasen)** betätigen. Dadurch werden ausschließlich synthetische Werte lokal erzeugt. Simulation jederzeit abbrechbar. Die Quell-Entitäten werden weder gesetzt noch verändert.
+3. Erwartet nach Update ohne Live-Profil: Observer-Status „Überwacht“, frische elektrische Entitäten 22/22 (wenn alle zugeordnet), beide Temperatursensoren frisch, keine Phasenmesspunkte bei dauerhaft null; echte Kalibrierung „Gesperrt“.
+4. Die Taste **Kalibrierung simulieren (alle Phasen)** betätigen. Dadurch werden ausschließlich synthetische Werte lokal erzeugt. Simulation jederzeit abbrechbar. In Simulationen werden die Quell-Entitäten weder gesetzt noch verändert.
 5. Optional die beiden virtuellen Sicherheitstests nacheinander starten und das erwartete Ergebnis aus der Tabelle prüfen. Es wird keine reale Hardware aktiviert.
 6. Prüfe Integrationsprotokoll, Zustand *Kalibrierungssimulation – Prüfergebnis* sowie ggf. die lokalen SQLite-Datenbanken. Der Status-Sensor enthält die Prüfdaten aller Phasen als Attribut `quality`. Im Lauf-JSON stehen Algorithmusversion, angeforderte Toleranz, Punktzahlen, maximale gemessene Abweichung und Limitierungen; Kontrollpunkte dokumentieren Intervallgrenzen, Interpolationswert, Abweichung und verwendete Toleranz. Für ein sicheres Offline-Backup die Integration zuerst entladen oder eine SQLite-Backup-Funktion verwenden.
 
 ## Sicherheit und Entwicklungsstand
 
-Diese Version hat **keinen Aktor-Schreibpfad**. Es ist kein zugelassener Temperaturbegrenzer, Leistungsregler oder Ersatz für unabhängig wirksame elektrische und thermische Schutzorgane. Die Vorprüfung ist ein Diagnosesignal, keine Betriebsfreigabe. Insbesondere das konfigurierbare thermische Meldealter dient nur der Diagnose und lesenden Vorprüfung; es darf nicht als ausreichend schnelle Sicherheitsüberwachung für eine spätere reale Regelung interpretiert werden. Die Temperatur darf auch bei Ausfall von Home Assistant nicht über die für die Anlage zulässige Grenze steigen; alleinige Software-Überwachung reicht dafür nicht.
+Die unabhängige, automatisch wirksame Temperaturabschaltung, der überprüfte
+Kommunikationsausfall-Schutz mit manuellem Wiederanlauf, fachlich bestätigte
+Betriebsgrenzen, exklusive Steuerhoheit und beaufsichtigte Betriebsmöglichkeit
+sind Voraussetzungen für jede echte Messfahrt. Diese Integration ist kein
+zugelassener Temperaturbegrenzer, Leistungsregler oder Ersatz für separat
+wirksame Schutzorgane. Die Statuswerte und die Vorprüfung sind Diagnosewerte;
+ein bestätigter gemessener Nullwert ist kein Nachweis einer physischen
+Netztrennung. Software- oder HA-Ausfall kann die Abschaltanforderung verhindern.
+Die Temperatur-Meldezeit dient nur als zusätzliche Softwarediagnose.
 
-Eine spätere Live-Kalibrierung benötigt dokumentierte, geprüfte Strom-, Leistungs- und Spannungsgrenzen für jede Anlage, nachgewiesene Sensorfrische, einen unabhängig von Home Assistant automatisch wirksamen thermischen Schutz, nachgewiesenes sicheres Verhalten bzw. unabhängige Abschaltung auch bei HA-/Kommunikationsausfall sowie eine sichere gegenseitige Verriegelung mit anderen Reglern. Eine manuelle Abschaltmöglichkeit allein reicht nicht aus, um diese Voraussetzungen für eine automatische Messfahrt zu bestätigen. Eine elektrische Fachkraft bzw. der Anlagenhersteller muss die Eignung der Schutzmaßnahmen und Betriebsgrenzen prüfen; die Software und virtuelle Testwerte ersetzen dies nicht. Nominalleistung und beliebige feste obere Stellwertgrenzen werden nicht in die Lernlogik eingebaut. Die bisherigen Kennlinien dürfen erst nach einer vollständig geprüften Messfahrt mit bestätigtem AUS-Zustand und atomarer Veröffentlichung aktualisiert werden.
-
-Nächste Schritte: Prüfung der Sicherheitsvorschau unter realem Home Assistant ohne Aktorzugriff, Klärung und Prüfung der Anlagen- und Schutzvoraussetzungen, erst anschließend abgesicherte native Live-Kalibrierung, dann kontrolliertes Lernen und PV-Überschussregelung. Diese drei Schritte werden nicht als bereits vorhandene Funktionen dargestellt.
+Die reale Ablaufsteuerung wurde bisher ausschließlich mit einem simulierten
+HA-/Telemetrieadapter und einer beschleunigten Testuhr geprüft, nicht mit
+echter Hardware. Keine Anlage wurde durch die Entwicklung angesprochen.
+Die automatische PV-Regelung ist noch nicht implementiert.
 
 ## Entwicklung
 

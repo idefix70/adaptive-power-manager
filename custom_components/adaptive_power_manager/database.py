@@ -110,3 +110,44 @@ class Database:
                 db.execute("UPDATE calibration_runs SET details_json=? WHERE id=?", (js(details),run_id))
             db.execute("UPDATE calibration_runs SET ended_utc=?,status=?,reason=? WHERE id=?",
                        (utc(ts),status,reason,run_id))
+
+
+    def begin_live(self,run_id,ts,details):
+        with self.connect(self.calibration) as db:
+            db.execute("INSERT INTO calibration_runs(id,started_utc,mode,status,details_json) VALUES(?,?,'live','running',?)",
+                       (run_id,utc(ts),js(details)))
+
+    def live_point(self,run_id,p,stage,target,summary,rows):
+        if not rows or any(r.get("mode")!="live" for r in rows):
+            raise ValueError("Only real samples allowed in live calibration")
+        if summary.get("live_safety",{}).get("shutdown",{}).get("status")!="confirmed":
+            raise ValueError("Point shutdown not confirmed")
+        with self.connect(self.calibration) as db:
+            if db.execute("SELECT mode,status FROM calibration_runs WHERE id=?",(run_id,)).fetchone()!=("live","running"):
+                raise ValueError("Not a running live calibration")
+            db.execute("INSERT INTO calibration_points VALUES(?,?,?,?,?,?)",
+                       (run_id,p,stage,target,js(summary),js(rows)))
+
+    def end_live(self,run_id,ts,status,reason,curves,details):
+        """Atomic candidate-curve storage; selector only for a fully checked,
+        successfully stopped live run. Never promotes simulation rows."""
+        if status not in ("completed","aborted","failed"):
+            raise ValueError("Invalid live status")
+        with self.connect(self.calibration) as db:
+            if db.execute("SELECT mode,status FROM calibration_runs WHERE id=?",(run_id,)).fetchone()!=("live","running"):
+                raise ValueError("Not a running live calibration")
+            if status=="completed":
+                if details.get("shutdown",{}).get("status")!="confirmed":
+                    raise ValueError("Final shutdown not confirmed")
+                if curves is None or set(curves)!={1,2,3} or any(not v for v in curves.values()):
+                    raise ValueError("Incomplete live curves")
+                for p in (1,2,3):
+                    coarse={r[0] for r in db.execute("SELECT target FROM calibration_points WHERE run_id=? AND phase=? AND stage='coarse'",(run_id,p))}
+                    if coarse!=set(range(0,101,5)):
+                        raise ValueError("Incomplete live coarse calibration")
+                db.executemany("INSERT INTO calibration_curves VALUES(?,?,?)",
+                               [(run_id,p,js(curve)) for p,curve in curves.items()])
+                if details.get("quality",{}).get("status")=="checked":
+                    db.execute("INSERT INTO current_live_curve(singleton,run_id) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET run_id=excluded.run_id",(run_id,))
+            db.execute("UPDATE calibration_runs SET ended_utc=?,status=?,reason=?,details_json=? WHERE id=?",
+                       (utc(ts),status,reason,js(details),run_id))

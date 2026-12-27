@@ -23,7 +23,10 @@ class Target:
     interval:tuple[float,float] | None = None
 
 class CalibrationPlanner:
-    def __init__(self,error_w=DEFAULT_CALIBRATION_ERROR_W,refine_budget=REFINE_BUDGET):
+    def __init__(self,error_w=DEFAULT_CALIBRATION_ERROR_W,refine_budget=REFINE_BUDGET,mode="simulation"):
+        if mode not in ("simulation","live"):
+            raise ValueError("Invalid measurement mode")
+        self.mode=mode
         if not math.isfinite(error_w) or error_w<=0 or refine_budget<0:
             raise ValueError("Invalid calibration accuracy or budget")
         self.error_w=float(error_w)
@@ -113,6 +116,8 @@ class CalibrationPlanner:
         last_reports=None
         keys=("slp","ilp","wp","ap","vp")
         for r in rows:
+            if r.get("mode")!=self.mode:
+                raise ValueError("Measurement mode mismatch")
             stamp=r["t"]
             reports=tuple(r["reports"][k] for k in keys)
             if (not math.isfinite(stamp) or stamp<command_time+SETTLE_S or

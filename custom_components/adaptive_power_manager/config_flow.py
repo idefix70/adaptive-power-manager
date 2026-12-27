@@ -5,7 +5,8 @@ import math
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers import selector
-from .const import (DOMAIN, NAME, REQUIRED_PHASE, OPTIONAL_PHASE, DEFAULT_TEMP_LIMIT,
+from .live_config import LiveProfile, CONFIRMATIONS, LIMIT_KEYS
+from .const import (DOMAIN, NAME, PHASES, REQUIRED_PHASE, OPTIONAL_PHASE, DEFAULT_TEMP_LIMIT,
                     DEFAULT_TEMP_MARGIN, DEFAULT_TEMPERATURE_MAX_AGE, MIN_TEMPERATURE_MAX_AGE,
                     MAX_TEMPERATURE_MAX_AGE, DEFAULT_CALIBRATION_ERROR_W,
                     MIN_CALIBRATION_ERROR_W, MAX_CALIBRATION_ERROR_W)
@@ -18,6 +19,7 @@ class AdaptivePowerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._old={}
         self._settings={}
         self._reconfigure=False
+        self._pending_data={}
 
     async def async_step_user(self,user_input=None):
         if self._async_current_entries():
@@ -32,6 +34,9 @@ class AdaptivePowerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_reconfigure(self,user_input=None):
         self._reconfigure=True
+        runtime=getattr(self._get_reconfigure_entry(),"runtime_data",None)
+        if runtime is not None and runtime.live.reconfigure_blocked:
+            return self.async_abort(reason="live_interlock")
         if not self._old:
             old=self._get_reconfigure_entry().data
             self._old=dict(old["entities"])
@@ -102,14 +107,52 @@ class AdaptivePowerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 data={"entities":phases|context,"temperature_limit_c":limit,"temperature_margin_c":margin,
                       "temperature_max_age_s":int(user_input["temperature_max_age_s"]),
                       "calibration_error_w":error_w}
-                if self._reconfigure:
-                    return self.async_update_reload_and_abort(self._get_reconfigure_entry(),
-                        data_updates=data,reason="reconfigure_successful")
-                return self.async_create_entry(title=NAME,data=data)
+                self._pending_data=dict(data,live_enabled=bool(user_input.get("live_enabled",False)),live_profile={})
+                if self._pending_data["live_enabled"]:
+                    return await self.async_step_live_setup()
+                return self._finish(self._pending_data)
         schema=self._entity_schema(keys,user_input,optional=("freq",))
         supplied=user_input or self._settings
         schema[vol.Required("temperature_limit_c",default=supplied.get("temperature_limit_c",DEFAULT_TEMP_LIMIT))]=vol.All(vol.Coerce(float),vol.Range(min=25,max=95))
         schema[vol.Required("temperature_margin_c",default=supplied.get("temperature_margin_c",DEFAULT_TEMP_MARGIN))]=vol.All(vol.Coerce(float),vol.Range(min=1,max=10))
         schema[vol.Required("temperature_max_age_s", default=supplied.get("temperature_max_age_s",DEFAULT_TEMPERATURE_MAX_AGE))]=vol.All(vol.Coerce(int),vol.Range(min=MIN_TEMPERATURE_MAX_AGE,max=MAX_TEMPERATURE_MAX_AGE))
         schema[vol.Required("calibration_error_w", default=supplied.get("calibration_error_w",DEFAULT_CALIBRATION_ERROR_W))]=vol.All(vol.Coerce(float),vol.Range(min=MIN_CALIBRATION_ERROR_W,max=MAX_CALIBRATION_ERROR_W))
+        schema[vol.Required("live_enabled",default=supplied.get("live_enabled",False))]=bool
         return self.async_show_form(step_id="context",data_schema=vol.Schema(schema),errors=errors)
+
+    def _finish(self,data):
+        if self._reconfigure:
+            runtime=getattr(self._get_reconfigure_entry(),"runtime_data",None)
+            if runtime is not None and runtime.live.reconfigure_blocked:
+                return self.async_abort(reason="live_interlock")
+            # Disarm any outstanding short-lived authorization before reload.
+            if runtime is not None:
+                runtime.live.reconfiguring=True
+                runtime.live.abort()
+            return self.async_update_reload_and_abort(self._get_reconfigure_entry(),
+                data_updates=data,reason="reconfigure_successful")
+        return self.async_create_entry(title=NAME,data=data)
+
+    async def async_step_live_setup(self,user_input=None):
+        errors={}
+        if user_input is not None:
+            try:
+                LiveProfile.from_data(user_input)
+            except (ValueError,TypeError,KeyError,OverflowError):
+                errors["base"]="invalid_live_profile"
+            if not errors:
+                return self._finish(dict(self._pending_data,live_profile=dict(user_input)))
+        supplied=user_input or self._settings.get("live_profile",{})
+        schema={}
+        # Reconfirm safeguards when reconfiguring; never preset a checked box.
+        for key in CONFIRMATIONS:
+            schema[vol.Required(key,default=bool(user_input and user_input.get(key,False)))]=bool
+        for p in PHASES:
+            for field in LIMIT_KEYS:
+                key=f"{field}{p}"
+                marker=vol.Required(key,default=supplied[key]) if key in supplied else vol.Required(key)
+                schema[marker]=vol.Coerce(float)
+        for key,maximum in (("watchdog_timeout_s",600),("thermal_max_age_s",300),("max_run_minutes",480)):
+            marker=vol.Required(key,default=supplied[key]) if key in supplied else vol.Required(key)
+            schema[marker]=vol.All(vol.Coerce(int),vol.Range(min=1,max=maximum))
+        return self.async_show_form(step_id="live_setup",data_schema=vol.Schema(schema),errors=errors)

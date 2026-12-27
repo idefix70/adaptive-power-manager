@@ -1,4 +1,4 @@
-"""Every control button runs or stops a virtual simulation only."""
+"""Explicit simulation controls and manually armed live calibration controls."""
 from homeassistant.components.button import ButtonEntity
 from .entity import APMEntity
 
@@ -16,6 +16,14 @@ class APMButton(APMEntity,ButtonEntity):
             await self.coordinator.start_simulation("overtemperature")
         elif self._key=="simulation_communication_loss":
             await self.coordinator.start_simulation("communication_loss")
+        elif self._key=="live_arm":
+            self.coordinator.live.arm()
+        elif self._key=="live_start":
+            self.coordinator.live.start()
+        elif self._key=="live_abort":
+            self.coordinator.live.abort()
+        elif self._key=="live_recover":
+            self.coordinator.live.recover()
 
 async def async_setup_entry(hass,entry,async_add_entities):
-    async_add_entities([APMButton(entry.runtime_data,key) for key in ("simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss")])
+    async_add_entities([APMButton(entry.runtime_data,key) for key in ("simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","live_arm","live_start","live_abort","live_recover")])

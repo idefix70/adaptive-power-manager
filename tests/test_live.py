@@ -1,0 +1,222 @@
+"""No hardware connected: accelerated fake live telemetry and HA service adapter."""
+import asyncio
+import importlib
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import time
+import types
+import unittest
+from test_apm import install_fake_ha, FakeHA, readings, PHASES, Database, reading
+from adaptive_power_manager.live_config import LiveProfile,CONFIRMATIONS
+from adaptive_power_manager.live_guard import LiveGuard
+from adaptive_power_manager.live_runner import LiveRunner,LiveFault,HALiveIO
+from adaptive_power_manager.calibration import Target,synthetic_phase_sample
+
+def settings():
+    # Test fixture only, NOT plant limits.
+    d={k:True for k in CONFIRMATIONS}
+    d.update(watchdog_timeout_s=120,thermal_max_age_s=120,max_run_minutes=480)
+    for p in PHASES:
+        d.update({f"min_voltage_v{p}":210,f"max_voltage_v{p}":250,
+                  f"max_current_a{p}":12,f"max_power_w{p}":2500})
+    return d
+
+class TestIO:
+    def __init__(self,fault=None):
+        self.t=0
+        self.levels={p:0. for p in PHASES}
+        self.commands=[]
+        self.ambiguous_nonzero=False
+        self.fault=fault
+        self.active_since=None
+        self.failed=False
+
+    def wall(self):return 1000000+self.t
+    def mono(self):return self.t
+    async def sleep(self,s):self.t+=s;await asyncio.sleep(0)
+    def validate_commands(self):pass
+    async def command(self,p,value):
+        self.commands.append((p,value))
+        if self.fault=="ambiguous" and value>0:
+            self.levels[p]=value
+            self.ambiguous_nonzero=True
+            raise RuntimeError("fake ambiguous write")
+        if self.fault=="comm" and self.failed:
+            raise OSError("fake communication loss")
+        self.levels[p]=value
+        if value>0:self.active_since=self.t
+        if not any(self.levels.values()):self.active_since=None
+    def read(self):
+        w=self.wall()
+        if self.active_since is not None and self.t-self.active_since>=20:
+            self.failed=True
+        vals={}
+        for p in PHASES:
+            row=synthetic_phase_sample(p,self.levels[p],w,230)
+            for k,u in (("slp","%"),("ilp","%"),("wp","W"),("ap","A"),("vp","V")):
+                val=row[k]
+                if self.fault=="comm" and self.failed: val="unavailable"
+                if self.fault=="overload" and self.levels[p]>0 and k=="wp":val=9999
+                if self.fault=="other" and self.levels[1]>0 and p==2 and k=="slp":val=1
+                stamp=w if self.fault!="stale" else w-30
+                vals[f"{k}{p}"]=reading(f"{k}{p}",val,u,stamp,w)
+        vals["bottom"]=reading("bottom",45,"°C",w,w)
+        vals["top"]=reading("top",93 if self.fault=="thermal" and self.failed else 65,"°C",w,w)
+        return w,vals
+
+class LiveUnitTests(unittest.IsolatedAsyncioTestCase):
+    def runner(self,fault=None,stop=lambda:False):
+        return LiveRunner(TestIO(fault),LiveProfile.from_data(settings()),95,2,stop)
+    def test_missing_values_or_confirmations_lock(self):
+        for d in ({},dict(settings(),thermal_protection=False),dict(settings(),max_current_a1=float("nan")),dict(settings(),min_voltage_v2=300)):
+            with self.assertRaises((ValueError,KeyError)):
+                LiveProfile.from_data(d)
+    async def test_complete_real_mode_point_with_new_stamps(self):
+        r=self.runner()
+        r.preflight()
+        rows,command,safety=await r.measure(Target(1,50,"coarse"))
+        self.assertTrue(all(x["mode"]=="live" for x in rows))
+        self.assertGreaterEqual(rows[-1]["t"]-rows[0]["t"],60)
+        self.assertGreaterEqual(rows[0]["t"]-command,15)
+        self.assertEqual(safety["shutdown"]["status"],"confirmed")
+        self.assertEqual([x for x in r.io.commands if x[1]>0],[(1,50)])
+        self.assertFalse(any(r.io.levels.values()))
+    async def test_faults_off_or_interlocked(self):
+        for fault,code,confirmed in (("thermal","temperature_high",True),("comm","invalid_or_stale",False),
+                                     ("overload","electrical_limit",True),("other","unexpected_active_phase",True),
+                                     ("ambiguous","command_failed",False)):
+            r=self.runner(fault)
+            with self.assertRaisesRegex(LiveFault,code):
+                await r.measure(Target(1,50,"coarse"))
+            self.assertEqual(await r.shutdown(),confirmed,fault)
+            if confirmed:self.assertFalse(any(r.io.levels.values()))
+            if not confirmed:self.assertEqual(r.shutdown_result["status"],"unconfirmed")
+    async def test_stale_before_commands(self):
+        r=self.runner("stale")
+        with self.assertRaises(LiveFault):
+            await r.measure(Target(1,50,"coarse"))
+        self.assertFalse(r.io.commands)
+    async def test_abort_during_measurement_and_all_zero(self):
+        r=self.runner()
+        r.stop_requested=lambda:r.io.t>=30
+        with self.assertRaisesRegex(LiveFault,"manual_abort"):
+            await r.measure(Target(1,50,"coarse"))
+        self.assertTrue(await r.shutdown())
+        self.assertEqual(r.io.levels,{1:0,2:0,3:0})
+    async def test_ha_adapter_commands_exact_entity_and_marks_ambiguity(self):
+        calls=[]
+        async def service(*args,**kw):
+            calls.append((args,kw))
+        async def fail(*args,**kw):
+            raise OSError("test failure")
+        m={f"slp{p}":f"number.test_{p}" for p in PHASES}
+        h=types.SimpleNamespace(states={e:types.SimpleNamespace(attributes={"min":0,"max":100,"step":.01,"unit_of_measurement":"%"}) for e in m.values()},
+            services=types.SimpleNamespace(async_call=service,has_service=lambda *a:True))
+        io=HALiveIO(h,m,0,120)
+        io.validate_commands()
+        await io.command(2,2.5)
+        self.assertEqual(calls,[(("number","set_value",{"entity_id":"number.test_2","value":2.5}),{"blocking":True})])
+        h.services.async_call=fail
+        with self.assertRaises(OSError):
+            await io.command(1,10)
+        self.assertTrue(io.ambiguous_nonzero)
+    def test_persistent_guard_across_restart_and_mapping(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"guard.db"
+            g=LiveGuard(p);g.initialize();g.reserve("r","one")
+            g2=LiveGuard(p);g2.initialize()
+            self.assertEqual(g2.get()["state"],"latched")
+            with self.assertRaises(RuntimeError):g2.reserve("r2","two")
+            with self.assertRaises(RuntimeError):g2.release("r","two")
+            self.assertEqual(g2.get()["run_id"],"r")
+            g2.release("r","one")
+            self.assertIsNone(g2.get())
+    def test_live_db_does_not_promote_simulation_or_partial(self):
+        with tempfile.TemporaryDirectory() as td:
+            db=Database(td);db.initialize()
+            db.begin_live("r",0,{})
+            with self.assertRaises(ValueError):
+                db.live_point("r",1,"coarse",0,{"live_safety":{"shutdown":{"status":"confirmed"}}},[{"mode":"simulation"}])
+            with self.assertRaises(ValueError):
+                db.end_live("r",1,"completed","",{1:[{}],2:[{}],3:[{}]},{"shutdown":{"status":"confirmed"},"quality":{"status":"checked"}})
+            db.end_live("r",2,"failed","",None,{"shutdown":{"status":"unconfirmed"}})
+            with sqlite3.connect(db.calibration) as c:
+                self.assertEqual(c.execute("select count(*) from current_live_curve").fetchone()[0],0)
+
+class LiveControllerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        install_fake_ha()
+        self.Manager=importlib.import_module("adaptive_power_manager.manager").Manager
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.hass=FakeHA(self.tmp.name)
+        mapping={k:("number." if k.startswith("slp") else "sensor.")+k for k in readings(time.time())}
+        self.entry=types.SimpleNamespace(data={"entities":mapping,"temperature_limit_c":95,"temperature_margin_c":2})
+        self.manager=self.Manager(self.hass,self.entry)
+        await self.manager.start()
+    async def asyncTearDown(self):
+        await self.manager.stop()
+    def enable(self,fault=None):
+        self.manager.live.profile=LiveProfile.from_data(settings())
+        io=TestIO(fault)
+        self.manager.live.runner=lambda:LiveRunner(io,self.manager.live.profile,95,2,
+            lambda:self.manager.live.stop_requested or self.manager._closing)
+        return io
+    async def test_locked_default_arm_does_not_write(self):
+        c=self.manager.live
+        self.assertFalse(c.arm());self.assertFalse(c.start())
+        io=self.enable()
+        self.assertFalse(c.start())
+        self.assertTrue(c.arm())
+        self.assertEqual(io.commands,[])
+        c.armed_until=time.monotonic()-1
+        self.assertFalse(c.start())
+        self.assertEqual(io.commands,[])
+    async def test_full_real_mode_flow_and_atomic_publication(self):
+        io=self.enable()
+        c=self.manager.live
+        self.assertTrue(c.arm());self.assertTrue(c.start())
+        self.assertFalse(c.start())
+        self.assertFalse(await self.manager.start_simulation())
+        await asyncio.wait_for(c.task,20)
+        self.assertEqual(c.status,"completed",c.error)
+        self.assertEqual(c.count,123)
+        self.assertEqual(c.shutdown,"confirmed")
+        self.assertIsNone(c.guard.get())
+        self.assertFalse(any(io.levels.values()))
+        with sqlite3.connect(self.manager.db.calibration) as db:
+            self.assertEqual(db.execute("select count(*) from current_live_curve").fetchone()[0],1)
+            self.assertEqual(db.execute("select mode,status from calibration_runs").fetchone(),("live","completed"))
+            self.assertEqual(db.execute("select count(*) from calibration_points").fetchone()[0],123)
+            raw=json.loads(db.execute("select raw_json from calibration_points limit 1").fetchone()[0])
+            self.assertTrue(all(r["mode"]=="live" for r in raw))
+    async def test_real_fault_latched_no_curve_and_recovery_only_zero(self):
+        io=self.enable("comm");c=self.manager.live
+        self.assertTrue(c.arm());self.assertTrue(c.start())
+        with self.assertLogs("adaptive_power_manager.live_controller",level="CRITICAL"):
+            await asyncio.wait_for(c.task,10)
+        self.assertEqual(c.shutdown,"unconfirmed")
+        self.assertEqual(c.guard.get()["state"],"latched")
+        self.assertFalse(c.arm());self.assertFalse(c.start())
+        with sqlite3.connect(self.manager.db.calibration) as db:
+            self.assertEqual(db.execute("select count(*) from current_live_curve").fetchone()[0],0)
+            self.assertEqual(db.execute("select count(*) from calibration_curves").fetchone()[0],0)
+        # Simulated operator has inspected hardware and restored communications.
+        recovered_io=self.enable()
+        self.assertTrue(c.recover())
+        await asyncio.wait_for(c.task,10)
+        self.assertTrue(all(v==0 for p,v in recovered_io.commands))
+        self.assertIsNone(c.guard.get())
+        self.assertEqual(c.armed_until,0)
+    async def test_restart_with_marker_only_zero_no_auto_clear(self):
+        c=self.manager.live
+        c.guard.reserve("previous",c.fingerprint)
+        io=self.enable()
+        await c.setup()
+        self.assertTrue(c.busy)
+        await asyncio.wait_for(c.task,10)
+        self.assertTrue(io.commands)
+        self.assertTrue(all(v==0 for p,v in io.commands))
+        self.assertEqual(c.guard.get()["state"],"latched")
+        self.assertFalse(c.arm())

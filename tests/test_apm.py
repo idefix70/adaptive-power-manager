@@ -545,20 +545,23 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(manifest["version"],VERSION)
         for lang in ("de","en"):
             trans=json.loads((root/"translations"/f"{lang}.json").read_text())
-            self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure"})
-            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss"})
+            self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure","live_setup"})
+            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","live_arm","live_start","live_abort","live_recover"})
             self.assertTrue({"temperature_max_age_s","calibration_error_w"}<=set(trans["config"]["step"]["context"]["data"]))
             self.assertTrue({"check","refine"}<=set(trans["entity"]["sensor"]["calibration_stage"]["state"]))
             self.assertEqual(set(trans["entity"]["sensor"]["calibration_quality_status"]["state"]),{"idle","incomplete","checked","limited"})
             self.assertEqual(set(trans["entity"]["sensor"]["calibration_shutdown"]["state"]),{"idle","in_progress","confirmed","unconfirmed"})
         self.assertTrue((ROOT/"hacs.json").exists())
-    def test_no_physical_service_path(self):
-        self.assertFalse(LIVE_CALIBRATION_SUPPORTED)
+    def test_only_one_gated_actuator_adapter(self):
+        self.assertTrue(LIVE_CALIBRATION_SUPPORTED)
         root=ROOT/"custom_components"/PACKAGE
         for p in root.glob("*.py"):
             text=p.read_text()
-            self.assertNotIn(".services.async_call(",text,p.name)
-            self.assertNotIn("number.set_value",text,p.name)
-            self.assertNotIn("number/set_value",text,p.name)
+            if p.name=="live_runner.py":
+                self.assertEqual(text.count(".services.async_call("),1)
+                self.assertIn('"number","set_value"',text)
+            else:
+                self.assertNotIn(".services.async_call(",text,p.name)
+            self.assertNotIn("modbus.write_register",text,p.name)
 
 if __name__=="__main__":unittest.main(verbosity=2)

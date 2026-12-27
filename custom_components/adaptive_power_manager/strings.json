@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Phase L1 – map entities",
-        "description": "Select the existing entities for this phase. This preview only reads; it cannot change setpoints.",
+        "description": "Map existing entities for this phase. Real commands require separate configuration and manual authorization.",
         "data": {
           "slp": "Setpoint SLP (%)",
           "ilp": "Feedback ILP (%)",
@@ -16,7 +16,7 @@
       },
       "reconfigure": {
         "title": "Phase L1 – map entities",
-        "description": "Select the existing entities for this phase. This preview only reads; it cannot change setpoints.",
+        "description": "Map existing entities for this phase. Real commands require separate configuration and manual authorization.",
         "data": {
           "slp": "Setpoint SLP (%)",
           "ilp": "Feedback ILP (%)",
@@ -29,7 +29,7 @@
       },
       "phase2": {
         "title": "Phase L2 – map entities",
-        "description": "Select the existing entities for this phase. This preview only reads; it cannot change setpoints.",
+        "description": "Map existing entities for this phase. Real commands require separate configuration and manual authorization.",
         "data": {
           "slp": "Setpoint SLP (%)",
           "ilp": "Feedback ILP (%)",
@@ -42,7 +42,7 @@
       },
       "phase3": {
         "title": "Phase L3 – map entities",
-        "description": "Select the existing entities for this phase. This preview only reads; it cannot change setpoints.",
+        "description": "Map existing entities for this phase. Real commands require separate configuration and manual authorization.",
         "data": {
           "slp": "Setpoint SLP (%)",
           "ilp": "Feedback ILP (%)",
@@ -55,7 +55,7 @@
       },
       "context": {
         "title": "Buffer storage and frequency",
-        "description": "Both temperature sensors must report °C. The limit minus margin is used only for the read-only preflight and simulation.",
+        "description": "Both temperature sensors must report °C. Physical calibration is optional and requires separate local authorization.",
         "data": {
           "bottom": "Buffer temperature bottom (°C)",
           "top": "Buffer temperature top (°C)",
@@ -63,11 +63,38 @@
           "temperature_limit_c": "Maximum buffer temperature (°C)",
           "temperature_margin_c": "Precautionary margin (°C)",
           "temperature_max_age_s": "Maximum buffer temperature report age (s)",
-          "calibration_error_w": "Requested calibration interpolation error (W)"
+          "calibration_error_w": "Requested calibration interpolation error (W)",
+          "live_enabled": "Configure physical calibration (does not start it)"
         },
         "data_description": {
           "temperature_max_age_s": "Observer and read-only preflight only; not a hardware safety function.",
           "calibration_error_w": "Target for measured check points; may be limited by variability or the point budget."
+        }
+      },
+      "live_setup": {
+        "title": "Supervised physical calibration – verified plant limits",
+        "description": "Enter only verified limits. Software is not independent safety protection. Calibration starts only after two manual button actions.",
+        "data": {
+          "thermal_protection": "Independent automatic thermal cutoff verified",
+          "watchdog_manual_reset": "Independent communication-loss shutdown with manual reset verified",
+          "approved_full_range": "Full 0–100% range and all limits below verified",
+          "exclusive_control": "Other controllers and writing automations excluded",
+          "supervised_operation": "Supervision and independent shutdown available throughout",
+          "watchdog_timeout_s": "Verified hardware watchdog timeout (s; documentation only)",
+          "thermal_max_age_s": "Maximum temperature report age in live calibration (s)",
+          "max_run_minutes": "Maximum supervised run time (min)",
+          "min_voltage_v1": "L1: Minimum operating voltage (V)",
+          "max_voltage_v1": "L1: Maximum operating voltage (V)",
+          "max_current_a1": "L1: Maximum operating current (A)",
+          "max_power_w1": "L1: Maximum operating active power (W)",
+          "min_voltage_v2": "L2: Minimum operating voltage (V)",
+          "max_voltage_v2": "L2: Maximum operating voltage (V)",
+          "max_current_a2": "L2: Maximum operating current (A)",
+          "max_power_w2": "L2: Maximum operating active power (W)",
+          "min_voltage_v3": "L3: Minimum operating voltage (V)",
+          "max_voltage_v3": "L3: Maximum operating voltage (V)",
+          "max_current_a3": "L3: Maximum operating current (A)",
+          "max_power_w3": "L3: Maximum operating active power (W)"
         }
       }
     },
@@ -77,11 +104,13 @@
       "wrong_domain": "Incorrect entity type.",
       "entity_missing": "Entity is not present in Home Assistant.",
       "invalid_margin": "The limit minus margin must be at least 20 °C.",
-      "invalid_calibration_error": "Enter a finite number between 1 and 100 W."
+      "invalid_calibration_error": "Enter a finite number between 1 and 100 W.",
+      "invalid_live_profile": "Confirm every safeguard and provide valid operating limits."
     },
     "abort": {
       "single_instance_allowed": "An instance is already configured.",
-      "reconfigure_successful": "Mapping updated."
+      "reconfigure_successful": "Mapping updated.",
+      "live_interlock": "Live run or interlock active. Independently shut down and resolve the interlock after manual inspection."
     }
   },
   "entity": {
@@ -150,13 +179,20 @@
           "not_zero": "Not all phases off",
           "temperature_invalid": "Invalid temperature",
           "temperature_high": "Temperature too high",
-          "telemetry_ok": "Telemetry plausible – live locked"
+          "telemetry_ok": "Telemetry plausible – not an operating permission"
         }
       },
       "live_calibration": {
         "name": "Physical calibration",
         "state": {
-          "locked": "Locked"
+          "locked": "Locked",
+          "ready": "Ready – not armed",
+          "armed": "Manually armed for 60 s",
+          "running": "Live calibration running",
+          "completed": "Live calibration completed",
+          "aborted": "Live calibration aborted",
+          "failed": "Live calibration failed",
+          "interlocked": "Interlocked – manual inspection required"
         }
       },
       "calibration_status": {
@@ -216,6 +252,33 @@
           "failed": "Unexpected fault behavior",
           "incomplete": "Test incomplete"
         }
+      },
+      "live_stage": {
+        "name": "Physical calibration – stage",
+        "state": {
+          "idle": "Idle",
+          "coarse": "Coarse calibration",
+          "check": "Interpolation checks",
+          "refine": "Adaptive refinement"
+        }
+      },
+      "live_shutdown": {
+        "name": "Physical calibration – zero feedback",
+        "state": {
+          "idle": "Not checked",
+          "in_progress": "Checking",
+          "confirmed": "Measured zero state confirmed",
+          "unconfirmed": "Zero state NOT confirmed"
+        }
+      },
+      "live_count": {
+        "name": "Real measurement points"
+      },
+      "live_phase": {
+        "name": "Real measurement phase"
+      },
+      "live_target": {
+        "name": "Real target"
       }
     },
     "button": {
@@ -230,6 +293,18 @@
       },
       "simulation_communication_loss": {
         "name": "Simulate safety test – communication loss"
+      },
+      "live_arm": {
+        "name": "Arm physical calibration for 60 s (no start)"
+      },
+      "live_start": {
+        "name": "Start physical calibration (all phases)"
+      },
+      "live_abort": {
+        "name": "Abort physical calibration"
+      },
+      "live_recover": {
+        "name": "After manual plant inspection: verify zero and reset interlock"
       }
     }
   }
