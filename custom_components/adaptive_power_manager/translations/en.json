@@ -1,0 +1,193 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Phase L1 – map entities",
+        "description": "Select the existing entities for this phase. This preview only reads; it cannot change setpoints.",
+        "data": {
+          "slp": "Setpoint SLP (%)",
+          "ilp": "Feedback ILP (%)",
+          "wp": "Active power WP (W)",
+          "ap": "Current AP (A)",
+          "vp": "Voltage VP (V)",
+          "rp": "Reactive power RP (var, optional)",
+          "lfp": "Power factor LFP (optional)"
+        }
+      },
+      "reconfigure": {
+        "title": "Phase L1 – map entities",
+        "description": "Select the existing entities for this phase. This preview only reads; it cannot change setpoints.",
+        "data": {
+          "slp": "Setpoint SLP (%)",
+          "ilp": "Feedback ILP (%)",
+          "wp": "Active power WP (W)",
+          "ap": "Current AP (A)",
+          "vp": "Voltage VP (V)",
+          "rp": "Reactive power RP (var, optional)",
+          "lfp": "Power factor LFP (optional)"
+        }
+      },
+      "phase2": {
+        "title": "Phase L2 – map entities",
+        "description": "Select the existing entities for this phase. This preview only reads; it cannot change setpoints.",
+        "data": {
+          "slp": "Setpoint SLP (%)",
+          "ilp": "Feedback ILP (%)",
+          "wp": "Active power WP (W)",
+          "ap": "Current AP (A)",
+          "vp": "Voltage VP (V)",
+          "rp": "Reactive power RP (var, optional)",
+          "lfp": "Power factor LFP (optional)"
+        }
+      },
+      "phase3": {
+        "title": "Phase L3 – map entities",
+        "description": "Select the existing entities for this phase. This preview only reads; it cannot change setpoints.",
+        "data": {
+          "slp": "Setpoint SLP (%)",
+          "ilp": "Feedback ILP (%)",
+          "wp": "Active power WP (W)",
+          "ap": "Current AP (A)",
+          "vp": "Voltage VP (V)",
+          "rp": "Reactive power RP (var, optional)",
+          "lfp": "Power factor LFP (optional)"
+        }
+      },
+      "context": {
+        "title": "Buffer storage and frequency",
+        "description": "Both temperature sensors must report °C. The limit minus margin is used only for the read-only preflight and simulation.",
+        "data": {
+          "bottom": "Buffer temperature bottom (°C)",
+          "top": "Buffer temperature top (°C)",
+          "freq": "Grid frequency (Hz, optional)",
+          "temperature_limit_c": "Maximum buffer temperature (°C)",
+          "temperature_margin_c": "Precautionary margin (°C)"
+        }
+      }
+    },
+    "error": {
+      "missing_required": "Select all required entities.",
+      "duplicate_entity": "This entity has already been assigned.",
+      "wrong_domain": "Incorrect entity type.",
+      "entity_missing": "Entity is not present in Home Assistant.",
+      "invalid_margin": "The limit minus margin must be at least 20 °C."
+    },
+    "abort": {
+      "single_instance_allowed": "An instance is already configured.",
+      "reconfigure_successful": "Mapping updated."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "observer_status": {
+        "name": "Observer status",
+        "state": {
+          "starting": "Starting",
+          "monitoring": "Monitoring",
+          "database_error": "Database error"
+        }
+      },
+      "electric_fresh": {
+        "name": "Fresh electrical entities"
+      },
+      "electric_total": {
+        "name": "Electrical entities"
+      },
+      "thermal_fresh": {
+        "name": "Fresh temperature sensors"
+      },
+      "thermal_total": {
+        "name": "Temperature sensors"
+      },
+      "stored_phase_samples": {
+        "name": "Saved phase samples (since start)"
+      },
+      "temperature_bottom_status": {
+        "name": "Buffer bottom – status",
+        "state": {
+          "waiting_for_report": "Awaiting report",
+          "unknown": "Unknown",
+          "unavailable": "Unavailable",
+          "invalid_value": "Invalid value",
+          "invalid_unit": "Invalid unit",
+          "implausible": "Implausible",
+          "future_report": "Future timestamp",
+          "stale_report": "Stale",
+          "fresh": "Fresh"
+        }
+      },
+      "temperature_top_status": {
+        "name": "Buffer top – status",
+        "state": {
+          "waiting_for_report": "Awaiting report",
+          "unknown": "Unknown",
+          "unavailable": "Unavailable",
+          "invalid_value": "Invalid value",
+          "invalid_unit": "Invalid unit",
+          "implausible": "Implausible",
+          "future_report": "Future timestamp",
+          "stale_report": "Stale",
+          "fresh": "Fresh"
+        }
+      },
+      "temperature_bottom_age": {
+        "name": "Buffer bottom – report age (heartbeat)"
+      },
+      "temperature_top_age": {
+        "name": "Buffer top – report age (heartbeat)"
+      },
+      "preflight": {
+        "name": "Read-only calibration preflight",
+        "state": {
+          "telemetry_invalid": "Invalid electrical telemetry",
+          "not_zero": "Not all phases off",
+          "temperature_invalid": "Invalid temperature",
+          "temperature_high": "Temperature too high",
+          "telemetry_ok": "Telemetry plausible – live locked"
+        }
+      },
+      "live_calibration": {
+        "name": "Physical calibration",
+        "state": {
+          "locked": "Locked"
+        }
+      },
+      "calibration_status": {
+        "name": "Calibration simulation – status",
+        "state": {
+          "idle": "Idle",
+          "running": "Simulation running",
+          "completed": "Simulation complete",
+          "aborted": "Simulation aborted",
+          "failed": "Simulation failed"
+        }
+      },
+      "calibration_stage": {
+        "name": "Calibration simulation – stage",
+        "state": {
+          "idle": "Idle",
+          "coarse": "Coarse calibration",
+          "fine": "Fine calibration 1%",
+          "half": "Fine calibration 0.5%"
+        }
+      },
+      "calibration_count": {
+        "name": "Simulated measurement points"
+      },
+      "calibration_phase": {
+        "name": "Simulated phase"
+      },
+      "calibration_target": {
+        "name": "Simulated setpoint"
+      }
+    },
+    "button": {
+      "simulation_start": {
+        "name": "Simulate calibration (all phases)"
+      },
+      "simulation_abort": {
+        "name": "Abort simulation"
+      }
+    }
+  }
+}

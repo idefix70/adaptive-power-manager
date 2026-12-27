@@ -1,0 +1,193 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Phase L1 – Entitäten zuordnen",
+        "description": "Wähle die vorhandenen Entitäten dieser Phase. Die Integration liest sie nur; sie kann keine Sollwerte schreiben.",
+        "data": {
+          "slp": "Sollwert SLP (%)",
+          "ilp": "Rückmeldung ILP (%)",
+          "wp": "Wirkleistung WP (W)",
+          "ap": "Strom AP (A)",
+          "vp": "Spannung VP (V)",
+          "rp": "Blindleistung RP (var, optional)",
+          "lfp": "Leistungsfaktor LFP (optional)"
+        }
+      },
+      "reconfigure": {
+        "title": "Phase L1 – Entitäten zuordnen",
+        "description": "Wähle die vorhandenen Entitäten dieser Phase. Die Integration liest sie nur; sie kann keine Sollwerte schreiben.",
+        "data": {
+          "slp": "Sollwert SLP (%)",
+          "ilp": "Rückmeldung ILP (%)",
+          "wp": "Wirkleistung WP (W)",
+          "ap": "Strom AP (A)",
+          "vp": "Spannung VP (V)",
+          "rp": "Blindleistung RP (var, optional)",
+          "lfp": "Leistungsfaktor LFP (optional)"
+        }
+      },
+      "phase2": {
+        "title": "Phase L2 – Entitäten zuordnen",
+        "description": "Wähle die vorhandenen Entitäten dieser Phase. Die Integration liest sie nur; sie kann keine Sollwerte schreiben.",
+        "data": {
+          "slp": "Sollwert SLP (%)",
+          "ilp": "Rückmeldung ILP (%)",
+          "wp": "Wirkleistung WP (W)",
+          "ap": "Strom AP (A)",
+          "vp": "Spannung VP (V)",
+          "rp": "Blindleistung RP (var, optional)",
+          "lfp": "Leistungsfaktor LFP (optional)"
+        }
+      },
+      "phase3": {
+        "title": "Phase L3 – Entitäten zuordnen",
+        "description": "Wähle die vorhandenen Entitäten dieser Phase. Die Integration liest sie nur; sie kann keine Sollwerte schreiben.",
+        "data": {
+          "slp": "Sollwert SLP (%)",
+          "ilp": "Rückmeldung ILP (%)",
+          "wp": "Wirkleistung WP (W)",
+          "ap": "Strom AP (A)",
+          "vp": "Spannung VP (V)",
+          "rp": "Blindleistung RP (var, optional)",
+          "lfp": "Leistungsfaktor LFP (optional)"
+        }
+      },
+      "context": {
+        "title": "Pufferspeicher und Netzfrequenz",
+        "description": "Beide Temperatursensoren müssen °C liefern. Temperaturgrenze minus Sicherheitsabstand dient hier nur der lesenden Vorprüfung und der Simulation.",
+        "data": {
+          "bottom": "Puffertemperatur unten (°C)",
+          "top": "Puffertemperatur oben (°C)",
+          "freq": "Netzfrequenz (Hz, optional)",
+          "temperature_limit_c": "Maximale Puffertemperatur (°C)",
+          "temperature_margin_c": "Vorsorglicher Sicherheitsabstand (°C)"
+        }
+      }
+    },
+    "error": {
+      "missing_required": "Bitte alle Pflichtentitäten auswählen.",
+      "duplicate_entity": "Diese Entität wurde bereits zugeordnet.",
+      "wrong_domain": "Unpassender Entitätstyp.",
+      "entity_missing": "Entität ist in Home Assistant nicht vorhanden.",
+      "invalid_margin": "Die Grenze abzüglich des Sicherheitsabstands muss mindestens 20 °C betragen."
+    },
+    "abort": {
+      "single_instance_allowed": "Es ist bereits eine Instanz eingerichtet.",
+      "reconfigure_successful": "Zuordnung aktualisiert."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "observer_status": {
+        "name": "Observer-Status",
+        "state": {
+          "starting": "Startet",
+          "monitoring": "Überwacht",
+          "database_error": "Datenbankfehler"
+        }
+      },
+      "electric_fresh": {
+        "name": "Frische elektrische Entitäten"
+      },
+      "electric_total": {
+        "name": "Elektrische Entitäten"
+      },
+      "thermal_fresh": {
+        "name": "Frische Temperatursensoren"
+      },
+      "thermal_total": {
+        "name": "Temperatursensoren"
+      },
+      "stored_phase_samples": {
+        "name": "Gespeicherte Phasenmesspunkte (seit Start)"
+      },
+      "temperature_bottom_status": {
+        "name": "Puffertemperatur unten – Status",
+        "state": {
+          "waiting_for_report": "Warte auf Meldung",
+          "unknown": "Unbekannt",
+          "unavailable": "Nicht verfügbar",
+          "invalid_value": "Ungültiger Wert",
+          "invalid_unit": "Falsche Einheit",
+          "implausible": "Unplausibel",
+          "future_report": "Zeitstempel liegt in der Zukunft",
+          "stale_report": "Veraltet",
+          "fresh": "Frisch"
+        }
+      },
+      "temperature_top_status": {
+        "name": "Puffertemperatur oben – Status",
+        "state": {
+          "waiting_for_report": "Warte auf Meldung",
+          "unknown": "Unbekannt",
+          "unavailable": "Nicht verfügbar",
+          "invalid_value": "Ungültiger Wert",
+          "invalid_unit": "Falsche Einheit",
+          "implausible": "Unplausibel",
+          "future_report": "Zeitstempel liegt in der Zukunft",
+          "stale_report": "Veraltet",
+          "fresh": "Frisch"
+        }
+      },
+      "temperature_bottom_age": {
+        "name": "Puffer unten – Meldealter (Heartbeat)"
+      },
+      "temperature_top_age": {
+        "name": "Puffer oben – Meldealter (Heartbeat)"
+      },
+      "preflight": {
+        "name": "Lesende Kalibrierungsvorprüfung",
+        "state": {
+          "telemetry_invalid": "Elektrische Telemetrie ungültig",
+          "not_zero": "Nicht alle Phasen aus",
+          "temperature_invalid": "Temperaturwert ungültig",
+          "temperature_high": "Temperatur zu hoch",
+          "telemetry_ok": "Telemetrie plausibel – Live gesperrt"
+        }
+      },
+      "live_calibration": {
+        "name": "Echte Kalibrierung",
+        "state": {
+          "locked": "Gesperrt"
+        }
+      },
+      "calibration_status": {
+        "name": "Kalibrierungssimulation – Status",
+        "state": {
+          "idle": "Bereit",
+          "running": "Simulation läuft",
+          "completed": "Simulation abgeschlossen",
+          "aborted": "Simulation abgebrochen",
+          "failed": "Simulation fehlgeschlagen"
+        }
+      },
+      "calibration_stage": {
+        "name": "Kalibrierungssimulation – Stufe",
+        "state": {
+          "idle": "Inaktiv",
+          "coarse": "Grobkalibrierung",
+          "fine": "Feinkalibrierung 1 %",
+          "half": "Feinkalibrierung 0,5 %"
+        }
+      },
+      "calibration_count": {
+        "name": "Simulierte Messpunkte"
+      },
+      "calibration_phase": {
+        "name": "Simulierte Phase"
+      },
+      "calibration_target": {
+        "name": "Simulierter Sollwert"
+      }
+    },
+    "button": {
+      "simulation_start": {
+        "name": "Kalibrierung simulieren (alle Phasen)"
+      },
+      "simulation_abort": {
+        "name": "Simulation abbrechen"
+      }
+    }
+  }
+}

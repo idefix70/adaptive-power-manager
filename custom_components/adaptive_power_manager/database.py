@@ -1,0 +1,97 @@
+"""Local SQLite stores; call exclusively in an executor from Home Assistant."""
+from contextlib import contextmanager, closing
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sqlite3
+
+def utc(ts):
+    return datetime.fromtimestamp(ts,timezone.utc).isoformat()
+
+def js(value):
+    return json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(",",":"))
+
+class Database:
+    def __init__(self, path):
+        self.path=Path(path)
+        self.observer=self.path/"observer.db"
+        self.calibration=self.path/"calibration.db"
+
+    @contextmanager
+    def connect(self,path):
+        with closing(sqlite3.connect(path,timeout=5)) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            with db:
+                yield db
+
+    def initialize(self):
+        self.path.mkdir(parents=True,exist_ok=True)
+        with self.connect(self.observer) as db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS phase_samples (
+                id INTEGER PRIMARY KEY, ts_utc TEXT NOT NULL, phase INTEGER NOT NULL,
+                reason TEXT NOT NULL, slp REAL NOT NULL, ilp REAL NOT NULL, wp REAL NOT NULL, ap REAL NOT NULL,
+                vp REAL, temp_buffer_bottom REAL, temp_buffer_top REAL, temp_delta_top_minus_bottom REAL,
+                details_json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS diagnostic_events (
+                id INTEGER PRIMARY KEY, ts_utc TEXT NOT NULL, source_key TEXT NOT NULL, event_type TEXT NOT NULL,
+                details_json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS observer_runs (
+                id INTEGER PRIMARY KEY, ts_utc TEXT NOT NULL, event_type TEXT NOT NULL, details_json TEXT NOT NULL);
+            """)
+        with self.connect(self.calibration) as db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS calibration_runs (
+                id TEXT PRIMARY KEY, started_utc TEXT NOT NULL, ended_utc TEXT,
+                mode TEXT NOT NULL CHECK(mode IN ('simulation','live')),
+                status TEXT NOT NULL, reason TEXT);
+            CREATE TABLE IF NOT EXISTS calibration_points (
+                run_id TEXT NOT NULL REFERENCES calibration_runs(id), phase INTEGER NOT NULL,
+                stage TEXT NOT NULL, target REAL NOT NULL, summary_json TEXT NOT NULL, raw_json TEXT NOT NULL,
+                PRIMARY KEY(run_id,phase,target));
+            CREATE TABLE IF NOT EXISTS calibration_curves (
+                run_id TEXT NOT NULL REFERENCES calibration_runs(id), phase INTEGER NOT NULL,
+                knots_json TEXT NOT NULL, PRIMARY KEY(run_id,phase));
+            CREATE TABLE IF NOT EXISTS current_live_curve (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), run_id TEXT NOT NULL REFERENCES calibration_runs(id));
+            """)
+            db.execute("UPDATE calibration_runs SET status='interrupted',ended_utc=?,reason='Restart' WHERE status='running'",
+                        (datetime.now(timezone.utc).isoformat(),))
+    def observer_event(self,ts,kind,data):
+        with self.connect(self.observer) as db:
+            db.execute("INSERT INTO observer_runs(ts_utc,event_type,details_json) VALUES(?,?,?)",(utc(ts),kind,js(data)))
+    def observe(self,samples,diagnostics,heartbeat):
+        with self.connect(self.observer) as db:
+            for s in samples:
+                db.execute("""INSERT INTO phase_samples(ts_utc,phase,reason,slp,ilp,wp,ap,vp,
+                            temp_buffer_bottom,temp_buffer_top,temp_delta_top_minus_bottom,details_json)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           (utc(s["ts"]),s["phase"],s["reason"],s["slp"],s["ilp"],s["wp"],s["ap"],s["voltage_v"],
+                            s["bottom"],s["top"],s["delta"],js(s)))
+            for d in diagnostics:
+                db.execute("INSERT INTO diagnostic_events(ts_utc,source_key,event_type,details_json) VALUES(?,?,?,?)",
+                           (utc(d["ts"]),d["key"],d["kind"],js(d["details"])))
+            if heartbeat:
+                db.execute("INSERT INTO observer_runs(ts_utc,event_type,details_json) VALUES(?,'heartbeat',?)",
+                           (utc(heartbeat["ts"]),js(heartbeat)))
+    def begin_simulation(self,run_id,ts):
+        with self.connect(self.calibration) as db:
+            db.execute("INSERT INTO calibration_runs(id,started_utc,mode,status) VALUES(?,?,'simulation','running')",
+                       (run_id,utc(ts)))
+    def simulation_point(self,run_id,p,stage,target,summary,rows):
+        with self.connect(self.calibration) as db:
+            db.execute("INSERT INTO calibration_points VALUES(?,?,?,?,?,?)",
+                       (run_id,p,stage,target,js(summary),js(rows)))
+    def end_simulation(self,run_id,ts,status,reason="",curves=None):
+        """Simulation results can NEVER become a current live curve."""
+        with self.connect(self.calibration) as db:
+            row=db.execute("SELECT mode,status FROM calibration_runs WHERE id=?",(run_id,)).fetchone()
+            if row!=("simulation","running"):
+                raise ValueError("Not a running simulation")
+            if status=="completed":
+                if curves is None or set(curves)!={1,2,3}:
+                    raise ValueError("All three simulated curves required")
+                db.executemany("INSERT INTO calibration_curves VALUES(?,?,?)",
+                               [(run_id,p,js(curve)) for p,curve in curves.items()])
+            db.execute("UPDATE calibration_runs SET ended_utc=?,status=?,reason=? WHERE id=?",
+                       (utc(ts),status,reason,run_id))
