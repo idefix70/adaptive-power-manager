@@ -93,6 +93,7 @@ class VirtualCalibrationRunner:
         self.scenario = self.plant.scenario
         self.shutdown_result = {"status":"not_checked", "attempts":0}
         self.zero_confirmations = 0
+        self.timing=None
         self.fault = None
 
     @staticmethod
@@ -201,7 +202,7 @@ class VirtualCalibrationRunner:
                               "virtual_t":self.plant.clock,"reason":last_error}
         return False
 
-    def measure(self,target,stop_requested):
+    def measure(self,target,stop_requested,boundary=False):
         """One virtual point: off check, command, feedback, settle, sample, off."""
         self._check_abort(stop_requested)
         if not self.shutdown():
@@ -227,17 +228,23 @@ class VirtualCalibrationRunner:
             rows=self.plant.sample()
             self._guard(rows,target,command_time,confirmed=True)
         measured=[]
+        window=self.timing.begin(target,boundary) if self.timing else None
         for i in range(WINDOW_S+1):
             self._check_abort(stop_requested)
             if i:
                 rows=self.plant.sample()
                 self._guard(rows,target,command_time,confirmed=True)
             measured.append(rows[target.phase])
+            if window is not None and window.consider(measured):
+                break
         if not self.shutdown():
             raise VirtualFault("shutdown_unconfirmed",self.shutdown_result["reason"])
-        return measured,command_time,{"feedback_confirmed_t":confirmed_time,
+        safety={"feedback_confirmed_t":confirmed_time,
             "measurement_start_t":measured[0]["t"],"measurement_end_t":measured[-1]["t"],
             "shutdown":dict(self.shutdown_result)}
+        if window is not None:
+            safety["measurement_window"]=window.finish(measured)
+        return measured,command_time,safety
 
     def details(self):
         return {"scenario":self.scenario,"virtual_seconds":self.plant.clock,

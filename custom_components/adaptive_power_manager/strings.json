@@ -64,11 +64,13 @@
           "temperature_margin_c": "Precautionary margin (°C)",
           "temperature_max_age_s": "Maximum buffer temperature report age (s)",
           "calibration_error_w": "Requested calibration interpolation error (W)",
-          "live_enabled": "Configure physical calibration (does not start it)"
+          "live_enabled": "Configure physical calibration (does not start it)",
+          "adaptive_measurement": "Adaptive measurement duration (15–60 s with reference windows)"
         },
         "data_description": {
           "temperature_max_age_s": "Observer and read-only preflight only; not a hardware safety function.",
-          "calibration_error_w": "Target for measured check points; may be limited by variability or the point budget."
+          "calibration_error_w": "Target for measured check points; may be limited by variability or the point budget.",
+          "adaptive_measurement": "Disable to use fixed 60-second windows. Settling time and safety checks are unchanged."
         }
       },
       "live_setup": {
@@ -279,6 +281,12 @@
       },
       "live_target": {
         "name": "Real target"
+      },
+      "live_measurement_duration": {
+        "name": "Physical calibration – last measurement window"
+      },
+      "calibration_measurement_duration": {
+        "name": "Calibration simulation – last measurement window"
       }
     },
     "button": {

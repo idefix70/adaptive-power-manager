@@ -145,6 +145,25 @@ class LiveUnitTests(unittest.IsolatedAsyncioTestCase):
             with sqlite3.connect(db.calibration) as c:
                 self.assertEqual(c.execute("select count(*) from current_live_curve").fetchone()[0],0)
 
+
+    def test_suspect_short_windows_cannot_replace_live_curve(self):
+        with tempfile.TemporaryDirectory() as td:
+            db=Database(td);db.initialize()
+            for run,suspect in (("previous",0),("candidate",1)):
+                db.begin_live(run,0,{})
+                for p in PHASES:
+                    for target in range(0,101,5):
+                        db.live_point(run,p,"coarse",target,
+                            {"live_safety":{"shutdown":{"status":"confirmed"}}},[{"mode":"live"}])
+                # Even an inconsistent outer quality label cannot promote a
+                # candidate with a known timing-validation failure.
+                db.end_live(run,1,"completed","",{1:[{}],2:[{}],3:[{}]},
+                    {"shutdown":{"status":"confirmed"},"quality":{"status":"checked",
+                     "measurement_timing":{"suspect_short_points":suspect}}})
+            with sqlite3.connect(db.calibration) as c:
+                self.assertEqual(c.execute("select run_id from current_live_curve").fetchone()[0],"previous")
+                self.assertEqual(c.execute("select count(*) from calibration_curves").fetchone()[0],6)
+
 class LiveControllerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         install_fake_ha()
@@ -189,6 +208,12 @@ class LiveControllerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("select count(*) from current_live_curve").fetchone()[0],1)
             self.assertEqual(db.execute("select mode,status from calibration_runs").fetchone(),("live","completed"))
             self.assertEqual(db.execute("select count(*) from calibration_points").fetchone()[0],123)
+            details=json.loads(db.execute("select details_json from calibration_runs").fetchone()[0])
+            timing=details["quality"]["measurement_timing"]
+            self.assertGreater(timing["short_points"],0)
+            self.assertGreater(timing["full_points"],0)
+            self.assertEqual(timing["short_points"]+timing["full_points"],123)
+            self.assertEqual(timing["suspect_short_points"],0)
             raw=json.loads(db.execute("select raw_json from calibration_points limit 1").fetchone()[0])
             self.assertTrue(all(r["mode"]=="live" for r in raw))
     async def test_real_fault_latched_no_curve_and_recovery_only_zero(self):

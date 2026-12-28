@@ -1,19 +1,16 @@
-"""Adaptive planner and explicitly synthetic end-to-end calibration preview.
-
-There is deliberately no actuator interface in this release. Real measurements
-must never be confused with synthetic results.
-"""
+"""Adaptive planner and pure synthetic fixtures; no actuator interface here."""
 from collections import deque
 from dataclasses import dataclass
 import math
 from .calibration_core import COARSE, midpoint, assess_probe, stable, summarize, make_curve
 from .const import PHASES, DEFAULT_CALIBRATION_ERROR_W
+from .measurement import FULL_WINDOW_S, FULL_SPREAD_W, early_assessment
 
 SETTLE_S=15
-WINDOW_S=60
+WINDOW_S=FULL_WINDOW_S
 # Twenty midpoint checks per phase, then at most forty additional probes.
 REFINE_BUDGET=40
-SPREAD_W=20
+SPREAD_W=FULL_SPREAD_W
 
 @dataclass(frozen=True)
 class Target:
@@ -108,7 +105,13 @@ class CalibrationPlanner:
                     status=("incomplete" if not self.done else
                             "limited" if any(q["status"]=="limited" for q in phases.values()) else "checked"))
 
-    def accept(self,target,rows,command_time):
+    def reference_boundary(self,target):
+        """End of a known per-phase stage/batch, independent of setpoint values."""
+        if target.stage=="refine":
+            return not any(t.phase==target.phase for _,t in self._pending)
+        return not any(t.phase==target.phase for t in self.queue)
+
+    def accept(self,target,rows,command_time,measurement=None):
         """Requires fresh, ordered source measurements and stable post-settle window."""
         if self.active!=target or not rows:
             raise ValueError("Unexpected calibration point")
@@ -130,9 +133,20 @@ class CalibrationPlanner:
             if abs(r["slp"]-target.percentage)>.011 or abs(r["ilp"]-target.percentage)>.05:
                 raise ValueError("Unconfirmed setpoint")
             last_time=stamp; last_reports=reports
-        if not stable(rows,WINDOW_S,7,SPREAD_W):
+        duration=rows[-1]["t"]-rows[0]["t"]
+        if measurement is not None:
+            if (measurement.get("decision") not in ("short","full")
+                    or measurement.get("count")!=len(rows)
+                    or not math.isclose(measurement.get("duration_s",-1),duration,abs_tol=1e-6)):
+                raise ValueError("Invalid measurement window metadata")
+        if measurement is not None and measurement["decision"]=="short":
+            if duration>=WINDOW_S or not early_assessment(rows,self.error_w)["eligible"]:
+                raise ValueError("Short measurement not stable")
+        elif not stable(rows,WINDOW_S,7,SPREAD_W):
             raise ValueError("Unstable measurement")
         summary=summarize(rows,target.percentage)
+        if measurement is not None:
+            summary["measurement_window"]=dict(measurement)
         self._record(target,summary)
         self.active=None
         return summary

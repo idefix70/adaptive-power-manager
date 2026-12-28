@@ -106,7 +106,7 @@ class AdaptivePowerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if not errors:
                 data={"entities":phases|context,"temperature_limit_c":limit,"temperature_margin_c":margin,
                       "temperature_max_age_s":int(user_input["temperature_max_age_s"]),
-                      "calibration_error_w":error_w}
+                      "calibration_error_w":error_w,"adaptive_measurement":user_input.get("adaptive_measurement",True) is True}
                 self._pending_data=dict(data,live_enabled=bool(user_input.get("live_enabled",False)),live_profile={})
                 if self._pending_data["live_enabled"]:
                     return await self.async_step_live_setup()
@@ -117,6 +117,7 @@ class AdaptivePowerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         schema[vol.Required("temperature_margin_c",default=supplied.get("temperature_margin_c",DEFAULT_TEMP_MARGIN))]=vol.All(vol.Coerce(float),vol.Range(min=1,max=10))
         schema[vol.Required("temperature_max_age_s", default=supplied.get("temperature_max_age_s",DEFAULT_TEMPERATURE_MAX_AGE))]=vol.All(vol.Coerce(int),vol.Range(min=MIN_TEMPERATURE_MAX_AGE,max=MAX_TEMPERATURE_MAX_AGE))
         schema[vol.Required("calibration_error_w", default=supplied.get("calibration_error_w",DEFAULT_CALIBRATION_ERROR_W))]=vol.All(vol.Coerce(float),vol.Range(min=MIN_CALIBRATION_ERROR_W,max=MAX_CALIBRATION_ERROR_W))
+        schema[vol.Required("adaptive_measurement",default=supplied.get("adaptive_measurement",True))]=bool
         schema[vol.Required("live_enabled",default=supplied.get("live_enabled",False))]=bool
         return self.async_show_form(step_id="context",data_schema=vol.Schema(schema),errors=errors)
 

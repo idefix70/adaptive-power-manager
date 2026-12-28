@@ -61,7 +61,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
     keys=["observer_status","electric_fresh","electric_total","thermal_fresh",
           "thermal_total","stored_phase_samples","temperature_bottom_status","temperature_top_status",
           "temperature_bottom_age","temperature_top_age","preflight","live_calibration",
-          "calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_stage","live_shutdown","live_count","live_phase","live_target"]
-    async_add_entities([APMSensor(m,k,"s" if k.endswith("_age") else "%" if k in ("calibration_target","live_target") else None,
-        diag=k not in ("calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_calibration","live_stage","live_shutdown","live_count","live_phase","live_target"))
+          "calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration"]
+    async_add_entities([APMSensor(m,k,"s" if k.endswith(("_age","_duration")) else "%" if k in ("calibration_target","live_target") else None,
+        diag=k not in ("calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_calibration","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration"))
         for k in keys])

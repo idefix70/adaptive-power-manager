@@ -147,7 +147,9 @@ class Database:
                         raise ValueError("Incomplete live coarse calibration")
                 db.executemany("INSERT INTO calibration_curves VALUES(?,?,?)",
                                [(run_id,p,js(curve)) for p,curve in curves.items()])
-                if details.get("quality",{}).get("status")=="checked":
+                quality=details.get("quality",{})
+                if (quality.get("status")=="checked" and
+                        quality.get("measurement_timing",{}).get("suspect_short_points",0)==0):
                     db.execute("INSERT INTO current_live_curve(singleton,run_id) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET run_id=excluded.run_id",(run_id,))
             db.execute("UPDATE calibration_runs SET ended_utc=?,status=?,reason=?,details_json=? WHERE id=?",
                        (utc(ts),status,reason,js(details),run_id))

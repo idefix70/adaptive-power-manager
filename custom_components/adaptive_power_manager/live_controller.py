@@ -13,6 +13,7 @@ from .calibration import CalibrationPlanner
 from .live_config import LiveProfile
 from .live_guard import LiveGuard
 from .live_runner import HALiveIO, LiveRunner, LiveFault
+from .measurement import MeasurementTiming
 
 _LOGGER=logging.getLogger(__name__)
 ARM_SECONDS=60
@@ -45,6 +46,7 @@ class LiveController:
         self.target=None
         self.stage="idle"
         self.quality=None
+        self.measurement_duration=None
 
     @property
     def busy(self):
@@ -71,6 +73,7 @@ class LiveController:
         return dict(live_calibration=self.state(),live_stage=self.stage,live_shutdown=self.shutdown,
                     live_count=self.count,live_phase=self.phase,live_target=self.target,
                     live_error=self.error or self.profile_error,live_quality=self.quality,
+                    live_measurement_duration=self.measurement_duration,
                     live_configured=self.profile is not None,live_guard=self.marker)
 
     def publish(self):
@@ -122,7 +125,7 @@ class LiveController:
                 or self.m._closing or self.reconfiguring or self.armed_until<=time.monotonic() or self.m._status!="monitoring"):
             return False
         self.armed_until=0;self.stop_requested=False
-        self.status="running";self.error="";self.shutdown="in_progress";self.count=0;self.quality=None
+        self.status="running";self.error="";self.shutdown="in_progress";self.count=0;self.quality=None;self.measurement_duration=None
         self.task=self.m.hass.async_create_task(self._run(),name=f"{DOMAIN} LIVE supervised calibration")
         self.publish()
         return True
@@ -133,6 +136,10 @@ class LiveController:
     async def _run(self):
         runner=self.runner()
         planner=CalibrationPlanner(error_w=self.m.calibration_error_w,mode="live")
+        timing=MeasurementTiming(self.m.calibration_error_w,self.m.adaptive_measurement)
+        runner.timing=timing
+        def quality():
+            return timing.combined_quality(planner.quality())
         run_id=str(uuid.uuid4())
         owned=False;started=False;cancelled=False
         status="failed";reason="";curves=None
@@ -140,7 +147,7 @@ class LiveController:
             return {"version":VERSION,"algorithm":"measured_midpoint_v1","mode":"live",
                     "profile":self.profile.metadata(),"temperature_limit_c":self.m.limit,
                     "temperature_margin_c":self.m.margin,"shutdown":dict(runner.shutdown_result),
-                    "zero_confirmations":runner.zero_confirmations,"quality":planner.quality()}
+                    "zero_confirmations":runner.zero_confirmations,"quality":quality()}
         try:
             runner.preflight()
             await self.m._db(self.guard.reserve,run_id,self.fingerprint)
@@ -151,10 +158,14 @@ class LiveController:
             while (target:=planner.next_target()) is not None:
                 self.phase=target.phase;self.target=target.percentage;self.stage=target.stage
                 self.publish()
-                rows,command,safety=await runner.measure(target)
-                point=planner.accept(target,rows,command)
+                rows,command,safety=await runner.measure(target,planner.reference_boundary(target))
+                measurement=safety.pop("measurement_window")
+                point=planner.accept(target,rows,command,measurement)
                 point["live_safety"]=safety
                 await self.m._db(self.m.db.live_point,run_id,target.phase,target.stage,target.percentage,point,rows)
+                timing.record(target,measurement)
+                self.quality=quality()
+                self.measurement_duration=round(measurement["duration_s"],1)
                 self.count+=1
                 self.publish()
             runner._clock()
@@ -208,7 +219,7 @@ class LiveController:
                     self.marker=await self.m._db(self.guard.get)
                 except Exception:
                     self.guard_ok=False
-            self.status=status;self.error=reason;self.quality=planner.quality()
+            self.status=status;self.error=reason;self.quality=quality()
             self.phase=None;self.target=None;self.stage="idle"
             self.publish()
         if cancelled:

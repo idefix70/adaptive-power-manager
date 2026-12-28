@@ -11,6 +11,7 @@ import time
 from .const import PHASES, REQUIRED_PHASE, ELECTRIC_MAX_AGE
 from .calibration import SETTLE_S, WINDOW_S
 from .telemetry import reading
+from .measurement import MIN_WINDOW_S
 
 COMMAND_WAIT=4
 FEEDBACK_WAIT=15
@@ -105,6 +106,7 @@ class LiveRunner:
         self.start_wall=io.wall()
         self.shutdown_result={"status":"not_checked"}
         self.zero_confirmations=0
+        self.timing=None
 
     def _clock(self):
         elapsed=self.io.mono()-self.started
@@ -214,7 +216,7 @@ class LiveRunner:
         self.shutdown_result={"status":"unconfirmed","attempts":OFF_ATTEMPTS,"reason":reason}
         return False
 
-    async def measure(self,target):
+    async def measure(self,target,boundary=False):
         self._clock()
         # Already zero from initial preflight / previous completed point.
         # Check before issuing any command: never silently take over heating.
@@ -249,6 +251,8 @@ class LiveRunner:
             self._guard(r,target,confirmed=True)
             await self.io.sleep(SAMPLE_WAIT)
         rows=[]
+        window=self.timing.begin(target,boundary) if self.timing else None
+        short_complete=False
         previous=None
         first_mono=None
         deadline=self.io.mono()+WINDOW_S+WINDOW_EXTRA
@@ -267,11 +271,20 @@ class LiveRunner:
                     previous=stamps
                     if first_mono is None:
                         first_mono=self.io.mono()
-                    if self.io.mono()-first_mono>=WINDOW_S and len(rows)>=7 and rows[-1]["t"]-rows[0]["t"]>=WINDOW_S:
+                    elapsed=self.io.mono()-first_mono
+                    if window is not None:
+                        if window.consider(rows) and elapsed>=MIN_WINDOW_S and rows[-1]["t"]-rows[0]["t"]<WINDOW_S:
+                            short_complete=True
+                            break
+                    if elapsed>=WINDOW_S and len(rows)>=7 and rows[-1]["t"]-rows[0]["t"]>=WINDOW_S:
                         break
             await self.io.sleep(SAMPLE_WAIT)
-        if not rows or rows[-1]["t"]-rows[0]["t"]<WINDOW_S or len(rows)<7:
+        if not short_complete and (not rows or first_mono is None or
+                self.io.mono()-first_mono<WINDOW_S or rows[-1]["t"]-rows[0]["t"]<WINDOW_S or len(rows)<7):
             raise LiveFault("measurement_window_timeout")
         if not await self.shutdown():
             raise LiveFault("shutdown_unconfirmed",self.shutdown_result["reason"])
-        return rows,command_wall,{"shutdown":dict(self.shutdown_result)}
+        safety={"shutdown":dict(self.shutdown_result)}
+        if window is not None:
+            safety["measurement_window"]=window.finish(rows)
+        return rows,command_wall,safety

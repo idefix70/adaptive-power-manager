@@ -19,6 +19,7 @@ from .telemetry import reading, preflight
 from .calibration import CalibrationPlanner
 from .calibration_runner import VirtualCalibrationRunner, VirtualFault, VirtualAbort, SCENARIOS
 from .live_controller import LiveController
+from .measurement import MeasurementTiming
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -37,6 +38,7 @@ class Manager(DataUpdateCoordinator):
         # v0.1.0 entries need no reconfiguration or database-path change.
         self.temperature_max_age=int(entry.data.get("temperature_max_age_s",DEFAULT_TEMPERATURE_MAX_AGE))
         self.calibration_error_w=float(entry.data.get("calibration_error_w",DEFAULT_CALIBRATION_ERROR_W))
+        self.adaptive_measurement=entry.data.get("adaptive_measurement",True) is True
         self._poll_lock=asyncio.Lock()
         self._db_lock=asyncio.Lock()
         self._pending=None
@@ -58,6 +60,7 @@ class Manager(DataUpdateCoordinator):
         self._sim_target=None
         self._sim_error=""
         self._sim_quality=None
+        self._sim_measurement_duration=None
         self._sim_scenario="normal"
         self._sim_shutdown="idle"
         self._sim_safety=None
@@ -76,7 +79,7 @@ class Manager(DataUpdateCoordinator):
         await self._db(self.db.observer_event,time.time(),"startup",{"version":VERSION,
             "source_count":len(self.mapping),"live_calibration_supported":LIVE_CALIBRATION_SUPPORTED,
             "electric_max_age_s":ELECTRIC_MAX_AGE,"temperature_max_age_s":self.temperature_max_age,
-            "calibration_error_w":self.calibration_error_w})
+            "calibration_error_w":self.calibration_error_w,"adaptive_measurement":self.adaptive_measurement})
         await self._poll(None)
         await self.live.setup()
         self._publish()
@@ -99,6 +102,7 @@ class Manager(DataUpdateCoordinator):
             calibration_count=self._sim_count,calibration_phase=self._sim_phase,
             calibration_target=self._sim_target,calibration_error=self._sim_error,
             calibration_quality=self._sim_quality,
+            calibration_measurement_duration=self._sim_measurement_duration,
             calibration_scenario=self._sim_scenario,
             calibration_virtual_safety=self._sim_safety,
             calibration_shutdown=self._sim_shutdown,
@@ -164,7 +168,7 @@ class Manager(DataUpdateCoordinator):
         self._stop_sim=False
         self._sim_status="running"; self._sim_count=0; self._sim_stage="coarse"
         self._sim_phase=None; self._sim_target=None; self._sim_error=""; self._sim_quality=None
-        self._sim_scenario=scenario; self._sim_safety=None
+        self._sim_scenario=scenario; self._sim_safety=None; self._sim_measurement_duration=None
         self._sim_shutdown="in_progress"
         self._sim_test_result="idle" if scenario=="normal" else "in_progress"
         self._publish()
@@ -180,8 +184,13 @@ class Manager(DataUpdateCoordinator):
         started=False
         planner=CalibrationPlanner(error_w=self.calibration_error_w)
         runner=VirtualCalibrationRunner(self.limit,self.margin,scenario)
+        # Keep the existing, deterministic fault scenarios on full windows.
+        timing=MeasurementTiming(self.calibration_error_w,self.adaptive_measurement and scenario=="normal")
+        runner.timing=timing
+        def quality():
+            return timing.combined_quality(planner.quality())
         def details():
-            return {"version":VERSION,"algorithm":"measured_midpoint_v1","quality":planner.quality(),
+            return {"version":VERSION,"algorithm":"measured_midpoint_v1","quality":quality(),
                     "virtual_safety":runner.details(),"fault_test_result":self._sim_test_result}
         status="failed"
         reason=""
@@ -194,10 +203,15 @@ class Manager(DataUpdateCoordinator):
             while not self._stop_sim and (target:=planner.next_target()) is not None:
                 self._sim_phase=target.phase;self._sim_stage=target.stage;self._sim_target=target.percentage
                 self._publish()
-                rows,command,safety=runner.measure(target,lambda:self._stop_sim or self._closing)
-                point=planner.accept(target,rows,command)
+                rows,command,safety=runner.measure(target,lambda:self._stop_sim or self._closing,
+                                                    planner.reference_boundary(target))
+                measurement=safety.pop("measurement_window")
+                point=planner.accept(target,rows,command,measurement)
                 point["virtual_safety"]=safety
                 await self._db(self.db.simulation_point,run_id,target.phase,target.stage,target.percentage,point,rows)
+                timing.record(target,measurement)
+                self._sim_measurement_duration=round(measurement["duration_s"],1)
+                self._sim_quality=quality()
                 self._sim_count+=1
                 self._publish()
                 # Yield to the real, read-only observer. All sequencer ticks
@@ -250,7 +264,7 @@ class Manager(DataUpdateCoordinator):
             self._sim_error=reason[:180];self._sim_status=status
             self._sim_shutdown="confirmed" if off_confirmed else "unconfirmed"
             self._sim_safety=runner.details()
-            self._sim_quality=planner.quality()
+            self._sim_quality=quality()
             self._sim_stage="idle"; self._sim_phase=None; self._sim_target=None
             self._publish()
         if cancelled:

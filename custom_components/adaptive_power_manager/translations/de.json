@@ -64,11 +64,13 @@
           "temperature_margin_c": "Vorsorglicher Sicherheitsabstand (°C)",
           "temperature_max_age_s": "Maximales Meldealter der Puffertemperaturen (s)",
           "calibration_error_w": "Angestrebter Interpolationsfehler der Kalibrierung (W)",
-          "live_enabled": "Echte Kalibrierung konfigurieren (noch nicht starten)"
+          "live_enabled": "Echte Kalibrierung konfigurieren (noch nicht starten)",
+          "adaptive_measurement": "Adaptive Messdauer (15–60 s mit Referenzmessungen)"
         },
         "data_description": {
           "temperature_max_age_s": "Nur für Beobachter und lesende Vorprüfung; keine hardwareseitige Schutzfunktion.",
-          "calibration_error_w": "Ziel für gemessene Kontrollpunkte; bei Messwertstreuung oder Messpunktbudget ggf. nicht erreichbar."
+          "calibration_error_w": "Ziel für gemessene Kontrollpunkte; bei Messwertstreuung oder Messpunktbudget ggf. nicht erreichbar.",
+          "adaptive_measurement": "Bei deaktivierter Option werden feste 60-s-Messfenster verwendet. Einschwingzeit und Sicherheitsprüfungen bleiben unverändert."
         }
       },
       "live_setup": {
@@ -279,6 +281,12 @@
       },
       "live_target": {
         "name": "Realer Sollwert"
+      },
+      "live_measurement_duration": {
+        "name": "Echte Kalibrierung – letztes Messfenster"
+      },
+      "calibration_measurement_duration": {
+        "name": "Kalibrierungssimulation – letztes Messfenster"
       }
     },
     "button": {

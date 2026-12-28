@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 – Adaptive measurement windows
+- Minimum 15-second dense stable measurement windows after unchanged 15-second settling; ten fresh vectors, conservative power spread and drift checks derived from interpolation tolerance.
+- Full 60-second references per phase at phase/stage boundaries, detected current/power onset, and after at most four short windows. Compare frozen eligible early prefix with the full-window median; phase backoff and block curve promotion if earlier short points become suspect.
+- Full windows retain existing acceptance criteria. No changes to safety checks, zero confirmation, live interlock or actuator ranges. Deterministic virtual fault scenarios retain fixed windows.
+- New optional fixed-window configuration, measurement-duration sensors, per-point decisions, and run-level timing diagnostics; no database migration required.
+- Existing entries default to adaptive measurement. Tests and historical replay do not establish behavior in all real operating ranges.
+
 ## 0.3.0 – Optional supervised physical calibration
 - Disabled by default; local verified safety profile, per-phase operating limits without inferred defaults, and two-step 60-second manual start authorization.
 - HA number-service adapter, post-command feedback validation, all-phase zero verification, bounded command/feedback/window checks, and independent physical protection required.

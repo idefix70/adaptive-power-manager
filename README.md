@@ -2,7 +2,7 @@
 
 Native Home-Assistant-Integration zur schrittweisen Entwicklung einer intelligenten PV-Überschussregelung für drei unabhängig gemessene, modulierbare Heizlasten.
 
-**Version 0.3.0 – beaufsichtigte echte Kalibrierung (experimentell).** Die Integration bleibt nach Installation oder Update ohne freigegebenes Live-Profil ausschließlich lesend. Virtuelle Tests bleiben verfügbar. Reale Messfahrten sind nur nach Eingabe fachlich geprüfter Grenzen, ausdrücklicher Bestätigung unabhängiger Schutzmaßnahmen und zwei manuellen Tastenaktionen möglich. Eine automatische PV-Leistungssteuerung ist noch nicht enthalten.
+**Version 0.3.1 – adaptive Messdauer bei beaufsichtigter echter Kalibrierung (experimentell).** Die Integration bleibt nach Installation oder Update ohne freigegebenes Live-Profil ausschließlich lesend. Virtuelle Tests bleiben verfügbar. Reale Messfahrten sind nur nach Eingabe fachlich geprüfter Grenzen, ausdrücklicher Bestätigung unabhängiger Schutzmaßnahmen und zwei manuellen Tastenaktionen möglich. Eine automatische PV-Leistungssteuerung ist noch nicht enthalten.
 
 ## Installation über den Marketplace
 
@@ -29,7 +29,7 @@ Die native Integration benötigt kein AppDaemon und keine Report-Bridge, um ihre
 - Fehler, Wiederherstellung und minütliche Heartbeats getrennt protokolliert. Frische Quellzustände werden auch bei Nullbetrieb überwacht.
 - Puffertemperaturen und Differenz als Kontext des Messpunkts; ungültige Temperaturen blockieren die elektrische Erfassung nicht. Keine zusätzliche thermische Zeitreihendatenbank. Die allgemeine Temperaturhistorie wird weiterhin von HA Recorder verwaltet, soweit die Quellen dort aufgezeichnet werden.
 - Lesende Vorprüfung (Nullzustand, Quellenfrische, beide Puffertemperaturen). Die Software kann eine unabhängige Schutzfunktion nicht ersetzen.
-- Manuell start- und abbrechbare **Simulation**, ausschließlich synthetische Daten, mit bestätigtem virtuellem AUS aller Phasen, bestätigter Stellwertrückmeldung, 15 s virtuellem Einschwingen nach Bestätigung, 60 s virtuellem Stabilitätsfenster und neuen Quellzeitstempeln. Beide virtuellen Temperaturwerte und alle drei virtuellen Phasen werden in jedem Simulationsschritt geprüft. Vor und nach jedem Messfenster werden alle drei virtuellen Phasen auf null gesetzt und mit zwei frischen Messvektoren verifiziert.
+- Manuell start- und abbrechbare **Simulation**, ausschließlich synthetische Daten, mit bestätigtem virtuellem AUS aller Phasen, bestätigter Stellwertrückmeldung, 15 s virtuellem Einschwingen nach Bestätigung, adaptiven 15–60 s virtuellen Messfenstern und neuen Quellzeitstempeln. Beide virtuellen Temperaturwerte und alle drei virtuellen Phasen werden in jedem Simulationsschritt geprüft. Vor und nach jedem Messfenster werden alle drei virtuellen Phasen auf null gesetzt und mit zwei frischen Messvektoren verifiziert.
 
 ### Adaptive Kalibrierung
 
@@ -41,6 +41,53 @@ Die native Integration benötigt kein AppDaemon und keine Report-Bridge, um ihre
 Die Streuungszulage berücksichtigt die normalisierten Leistungsbereiche der drei beteiligten Messfenster (halbe Spannweite des Kontrollpunkts plus gewichtete halbe Spannweiten der Intervallgrenzen). Sie ist eine Heuristik, keine metrologische Unsicherheitsbestimmung. „Kontrollpunkte geprüft“ bedeutet nicht, dass die Toleranz zwischen allen Messpunkten oder in der realen Anlage garantiert ist. Unentdeckte Strukturen sind möglich. Die Änderungsschwelle des Observers (1 W) bleibt von der konfigurierbaren Interpolationstoleranz unabhängig.
 
 Das synthetische Beispiel benötigt bei 10 W 123 Messpunkte statt bisher 243. Bei 1 W werden im Beispiel alle 243 Punkte genutzt und noch offene Prüfintervalle als budgetbegrenzt ausgewiesen. Diese Zahlen sind keine Vorhersage für reale Hardware.
+
+### Adaptive Messdauer (v0.3.1)
+
+Die Messdauer wird unabhängig vom Stellwert und pro Phase neu entschieden.
+Die Einschwingzeit von 15 s nach bestätigter Rückmeldung und alle bestehenden
+Sicherheits-, Stellwert-, Frische- und AUS-Prüfungen bleiben unverändert.
+
+- **Kurzes Fenster:** mindestens 15 s und 10 neue vollständige elektrische
+  Messvektoren, alle fünf Quellzeitstempel müssen weiterlaufen; zwischen den
+  Messvektoren höchstens 3 s. Geprüft wird das gesamte bisherige Fenster,
+  nicht nur ein ausgewählter ruhiger Ausschnitt.
+- **Stabilität:** bei 10 W konfigurierter Interpolationstoleranz höchstens
+  5 W Spannweite der auf 230 V normierten Leistung und höchstens 2,5 W
+  Medianänderung zwischen dem ersten und letzten Drittel (sowie die
+  bestehenden Stabilitätskriterien und zusätzliche Strom-/ILP-Trendprüfungen).
+  Die Grenzen für Leistung werden bei anderen Toleranzen entsprechend
+  berechnet: min(20 W, Toleranz / 2) bzw. min(20/3 W, Toleranz / 4).
+- **Volle Referenzen:** erster Messpunkt je Phase, Wechsel und bekanntes Ende
+  einer Messstufe, erste beobachtete Stromaufnahme über 0,02 A bzw. messbare
+  Wirkleistung ab 1 W, spätestens nach vier kurzen Messpunkten oder wenn
+  eine vorherige Referenz kein geeignetes Kurzfenster hatte. Keine im Voraus
+  festgelegten Leistungs- oder Stellwertbereiche für Kurzfenster.
+- **Referenzvergleich:** Median des ersten geeigneten kurzen Fensters gegen
+  den Median des vollständigen 60-s-Fensters am gleichen Stellwert (normalisierte
+  Leistung, Strom und Rückmeldung). Bei zu großer Abweichung werden für
+  diese Phase im restlichen Lauf ausschließlich volle Fenster benutzt.
+  Vorher dort kurz gemessene Punkte werden als nicht bestätigt markiert;
+  falls solche Punkte existieren, ersetzt der Lauf die aktuelle reale
+  Kennlinie nicht. Rohdaten und Kandidat bleiben zur Auswertung erhalten.
+- Wird keine vorzeitige Stabilität festgestellt, läuft das Messfenster bis
+  mindestens 60 s weiter. Für ein vollständiges Fenster gelten unverändert
+  die bisherigen Annahme- und Abbruchkriterien. Die Vergleiche sind empirische
+  Plausibilitätsprüfungen, keine Garantie für später eintretende Verläufe
+  zwischen Referenzen.
+- Die Dauer des letzten abgeschlossenen Fensters ist als eigener Sensor für
+  Simulation und echte Kalibrierung sichtbar. Im Attribut `quality.measurement_timing`
+  und in der Laufdatenbank stehen Fensteranzahlen, Messzeiten, Referenzfehler,
+  Rückfallzustand und eventuell nicht bestätigte Kurzfenster pro Phase.
+  Jeder Messpunkt speichert unter `measurement_window` die Entscheidung,
+  Anzahl der Messvektoren, Dauer und ggf. den Referenzvergleich.
+
+Die Option *Adaptive Messdauer (15–60 s mit Referenzmessungen)* ist bei
+Bestandseinträgen ab dem Update standardmäßig aktiv. Über *Neu konfigurieren*
+kann sie deaktiviert werden, um weiterhin alle Messpunkte mit festen 60 s zu
+messen. Die bestehenden Live-Freigaben werden durch ein Update nicht
+erweitert. Die beiden absichtlich fehlschlagenden virtuellen Sicherheitstests
+nutzen weiterhin volle Fenster für reproduzierbare Testabläufe.
 
 ### Virtuelle Sicherheitstests
 
@@ -57,7 +104,7 @@ Messfahrten. Sie steuern keine Home-Assistant-Entitäten.
 Die virtuellen Tests weisen weder die Eignung realer Schutzorgane noch die
 Zuverlässigkeit der tatsächlichen Kommunikation nach.
 
-### Reale Kalibrierung (v0.3.0, experimentell)
+### Reale Kalibrierung (experimentell)
 
 **Nur nach fachlicher Freigabe und unter kontinuierlicher Aufsicht.** Die
 Integration darf niemals allein den elektrischen oder thermischen Schutz
@@ -93,8 +140,9 @@ zulässige Betriebsweise einschließlich des vollen Stellbereichs prüfen.
    **keine physische Trennung**. Während einer Messung werden alle Phasen,
    die Temperaturen, Meldealter, der bestätigte Sollwert, tatsächliche
    Rückmeldung und die geprüften Grenzen überwacht. Nach Rückmeldebestätigung
-   folgen 15 s Einschwingen und mindestens 60 s Messfenster mit neuen Meldungen;
-   unzureichende oder instabile Daten führen zum Abbruch, nicht zu einem
+   folgen unverändert 15 s Einschwingen und 15–60 s Messfenster mit neuen Meldungen
+   (bei deaktivierter adaptiver Messdauer wie bisher mindestens 60 s);
+   unzureichende oder instabile Daten im vollständigen Fenster führen zum Abbruch, nicht zu einem
    automatisch wiederholten Heizversuch.
 6. *Echte Kalibrierung abbrechen* beendet die Messfahrt mit einem begrenzten
    Nullsetz-/Prüfversuch. Bei nicht bestätigtem Nullzustand, unklarer
@@ -111,7 +159,7 @@ Der Ablauf speichert vor dem ersten Stellbefehl eine persistente
 Besitz-/Sperrmarkierung in `live_guard.db`. Ein Zeiger in der Datenbank wird
 nur nach abgeschlossener, geprüfter echter Messfahrt und bestätigtem
 Nullzustand atomar aktualisiert. Unvollständige Läufe bleiben als Diagnose
-gespeichert, aber erhalten keine Kennlinie. Bei begrenzter Interpolationsgüte
+gespeichert, aber erhalten keine Kennlinie. Bei begrenzter Interpolationsgüte oder nicht bestätigten früheren Kurzfenstern
 werden fertige Kandidaten gespeichert, ohne die aktuelle Live-Kennlinie
 zu ersetzen. Es findet keine automatische Leistungsregelung statt.
 
