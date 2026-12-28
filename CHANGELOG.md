@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2 – Bounded adaptive settling and failure diagnostics
+- Keep the 15-second minimum settling and original short-window rules. If the first full window is unstable, require a complete stable rolling 60-second window instead of immediately rejecting the point. No shortened late windows, no relaxed stability thresholds.
+- Maximum 180 seconds from the original point command to initiation of the software zero procedure; existing per-run timeout, continuous guards, zero confirmation and persistent interlock unchanged. No automatic retry.
+- Preserve the original early candidate for full-reference comparisons, even when the final accepted window starts later. Timing diagnostics include discarded acquisition time and new settling-duration sensors.
+- Additive `calibration_attempts` table stores all fresh post-minimum-settle vectors for accepted and rejected points, including failed points after the shutdown attempt. Existing accepted samples/curves remain unchanged.
+- Detailed live fault values/limits, phase/target, window statistics, and clearer interlock translation. Tests use synthetic adapters; no real hardware trial.
+
 ## 0.3.1 – Adaptive measurement windows
 - Minimum 15-second dense stable measurement windows after unchanged 15-second settling; ten fresh vectors, conservative power spread and drift checks derived from interpolation tolerance.
 - Full 60-second references per phase at phase/stage boundaries, detected current/power onset, and after at most four short windows. Compare frozen eligible early prefix with the full-window median; phase backoff and block curve promotion if earlier short points become suspect.

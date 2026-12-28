@@ -70,7 +70,7 @@
         "data_description": {
           "temperature_max_age_s": "Observer and read-only preflight only; not a hardware safety function.",
           "calibration_error_w": "Target for measured check points; may be limited by variability or the point budget.",
-          "adaptive_measurement": "Disable to use fixed 60-second windows. Settling time and safety checks are unchanged."
+          "adaptive_measurement": "Disabling uses only full 60-second windows. Unstable values may extend settling within the fixed per-point deadline. All safety checks remain unchanged."
         }
       },
       "live_setup": {
@@ -112,7 +112,7 @@
     "abort": {
       "single_instance_allowed": "An instance is already configured.",
       "reconfigure_successful": "Mapping updated.",
-      "live_interlock": "Live run or interlock active. Independently shut down and resolve the interlock after manual inspection."
+      "live_interlock": "Physical calibration or protective interlock active. Independently shut down and perform manual inspection before using the dedicated zero-verification and interlock-reset button."
     }
   },
   "entity": {
@@ -287,6 +287,12 @@
       },
       "calibration_measurement_duration": {
         "name": "Calibration simulation – last measurement window"
+      },
+      "live_settling_duration": {
+        "name": "Physical calibration – last settling duration"
+      },
+      "calibration_settling_duration": {
+        "name": "Calibration simulation – last settling duration"
       }
     },
     "button": {

@@ -2,7 +2,7 @@
 
 Native Home-Assistant-Integration zur schrittweisen Entwicklung einer intelligenten PV-Überschussregelung für drei unabhängig gemessene, modulierbare Heizlasten.
 
-**Version 0.3.1 – adaptive Messdauer bei beaufsichtigter echter Kalibrierung (experimentell).** Die Integration bleibt nach Installation oder Update ohne freigegebenes Live-Profil ausschließlich lesend. Virtuelle Tests bleiben verfügbar. Reale Messfahrten sind nur nach Eingabe fachlich geprüfter Grenzen, ausdrücklicher Bestätigung unabhängiger Schutzmaßnahmen und zwei manuellen Tastenaktionen möglich. Eine automatische PV-Leistungssteuerung ist noch nicht enthalten.
+**Version 0.3.2 – adaptive Mess- und Einschwingzeit bei beaufsichtigter echter Kalibrierung (experimentell).** Die Integration bleibt nach Installation oder Update ohne freigegebenes Live-Profil ausschließlich lesend. Virtuelle Tests bleiben verfügbar. Reale Messfahrten sind nur nach Eingabe fachlich geprüfter Grenzen, ausdrücklicher Bestätigung unabhängiger Schutzmaßnahmen und zwei manuellen Tastenaktionen möglich. Eine automatische PV-Leistungssteuerung ist noch nicht enthalten.
 
 ## Installation über den Marketplace
 
@@ -29,7 +29,7 @@ Die native Integration benötigt kein AppDaemon und keine Report-Bridge, um ihre
 - Fehler, Wiederherstellung und minütliche Heartbeats getrennt protokolliert. Frische Quellzustände werden auch bei Nullbetrieb überwacht.
 - Puffertemperaturen und Differenz als Kontext des Messpunkts; ungültige Temperaturen blockieren die elektrische Erfassung nicht. Keine zusätzliche thermische Zeitreihendatenbank. Die allgemeine Temperaturhistorie wird weiterhin von HA Recorder verwaltet, soweit die Quellen dort aufgezeichnet werden.
 - Lesende Vorprüfung (Nullzustand, Quellenfrische, beide Puffertemperaturen). Die Software kann eine unabhängige Schutzfunktion nicht ersetzen.
-- Manuell start- und abbrechbare **Simulation**, ausschließlich synthetische Daten, mit bestätigtem virtuellem AUS aller Phasen, bestätigter Stellwertrückmeldung, 15 s virtuellem Einschwingen nach Bestätigung, adaptiven 15–60 s virtuellen Messfenstern und neuen Quellzeitstempeln. Beide virtuellen Temperaturwerte und alle drei virtuellen Phasen werden in jedem Simulationsschritt geprüft. Vor und nach jedem Messfenster werden alle drei virtuellen Phasen auf null gesetzt und mit zwei frischen Messvektoren verifiziert.
+- Manuell start- und abbrechbare **Simulation**, ausschließlich synthetische Daten, mit bestätigtem virtuellem AUS aller Phasen, bestätigter Stellwertrückmeldung, mindestens 15 s virtuellem Einschwingen nach Bestätigung, adaptiven 15–60 s virtuellen Messfenstern und bei Bedarf verlängerter Stabilisierungsphase und neuen Quellzeitstempeln. Beide virtuellen Temperaturwerte und alle drei virtuellen Phasen werden in jedem Simulationsschritt geprüft. Vor und nach jedem Messfenster werden alle drei virtuellen Phasen auf null gesetzt und mit zwei frischen Messvektoren verifiziert.
 
 ### Adaptive Kalibrierung
 
@@ -42,11 +42,12 @@ Die Streuungszulage berücksichtigt die normalisierten Leistungsbereiche der dre
 
 Das synthetische Beispiel benötigt bei 10 W 123 Messpunkte statt bisher 243. Bei 1 W werden im Beispiel alle 243 Punkte genutzt und noch offene Prüfintervalle als budgetbegrenzt ausgewiesen. Diese Zahlen sind keine Vorhersage für reale Hardware.
 
-### Adaptive Messdauer (v0.3.1)
+### Adaptive Messdauer und Einschwingzeit
 
 Die Messdauer wird unabhängig vom Stellwert und pro Phase neu entschieden.
-Die Einschwingzeit von 15 s nach bestätigter Rückmeldung und alle bestehenden
-Sicherheits-, Stellwert-, Frische- und AUS-Prüfungen bleiben unverändert.
+Die Einschwingzeit beträgt weiterhin mindestens 15 s nach bestätigter Rückmeldung.
+Alle bestehenden Sicherheits-, Stellwert-, Frische- und AUS-Prüfungen
+bleiben unverändert.
 
 - **Kurzes Fenster:** mindestens 15 s und 10 neue vollständige elektrische
   Messvektoren, alle fünf Quellzeitstempel müssen weiterlaufen; zwischen den
@@ -71,21 +72,48 @@ Sicherheits-, Stellwert-, Frische- und AUS-Prüfungen bleiben unverändert.
   falls solche Punkte existieren, ersetzt der Lauf die aktuelle reale
   Kennlinie nicht. Rohdaten und Kandidat bleiben zur Auswertung erhalten.
 - Wird keine vorzeitige Stabilität festgestellt, läuft das Messfenster bis
-  mindestens 60 s weiter. Für ein vollständiges Fenster gelten unverändert
-  die bisherigen Annahme- und Abbruchkriterien. Die Vergleiche sind empirische
-  Plausibilitätsprüfungen, keine Garantie für später eintretende Verläufe
-  zwischen Referenzen.
-- Die Dauer des letzten abgeschlossenen Fensters ist als eigener Sensor für
-  Simulation und echte Kalibrierung sichtbar. Im Attribut `quality.measurement_timing`
-  und in der Laufdatenbank stehen Fensteranzahlen, Messzeiten, Referenzfehler,
-  Rückfallzustand und eventuell nicht bestätigte Kurzfenster pro Phase.
-  Jeder Messpunkt speichert unter `measurement_window` die Entscheidung,
-  Anzahl der Messvektoren, Dauer und ggf. den Referenzvergleich.
+  mindestens 60 s weiter. Bei instabilem ersten Vollfenster (v0.3.2) wird
+  anhand der fortlaufend erfassten Werte das jeweils jüngste zusammenhängende
+  vollständige 60-s-Fenster geprüft. Es wird nicht nachträglich auf 15 s
+  verkürzt. Die bisherigen Kriterien bleiben unverändert: 20 W Spannweite
+  der normalisierten Leistung, 20/3 W Differenz der Halbfenster-Mediane,
+  0,15 A Stromspannweite, 0,02 Prozentpunkte ILP-Spannweite. Der erste
+  passende vollständige Abschnitt wird akzeptiert. Eine bereits eingefrorene
+  frühe Referenz bleibt für den Vergleich erhalten, auch wenn sie nicht mehr
+  zum akzeptierten Fenster gehört.
+- Feste Obergrenze von 180 s ab dem ursprünglichen Stellbefehl
+  (einschließlich Rückmeldebestätigung und Mindest-Einschwingzeit).
+  Wenn bis dahin kein geeignetes Fenster gefunden wird, löst die Software
+  die bestehende AUS-Prozedur aus und beendet die Fahrt als fehlgeschlagen,
+  ohne erneuten Heizversuch. Die gesamte konfigurierte maximale Laufzeit
+  gilt zusätzlich. Die 180 s sind ein Software-Zeitbudget, keine
+  hardwareseitige Schutzgrenze oder Zusage einer physischen Abschaltung.
+  Die Vergleiche sind empirische Plausibilitätsprüfungen, keine Garantie
+  für später eintretende Verläufe zwischen Referenzen.
+- Die Dauer des letzten abgeschlossenen Messfensters und die tatsächlich
+  beobachtete Einschwingzeit sind als Sensoren für Simulation und reale
+  Kalibrierung sichtbar. Im Attribut `quality.measurement_timing` und in
+  der Laufdatenbank stehen Fensteranzahlen, tatsächliche Messzeit inkl.
+  verworfener Präfixe, verlängerte Messpunkte, Referenzfehler, Rückfallzustand
+  und eventuell nicht bestätigte Kurzfenster pro Phase. Jeder Messpunkt
+  speichert unter `measurement_window` die Fensterentscheidung, Anzahl
+  der Messvektoren, Dauer, verworfene Präfixlänge und Referenzvergleich.
+- Die neue Tabelle `calibration_attempts` enthält alle empfangenen frischen
+  Messvektoren nach der 15-s-Mindest-Einschwingzeit, auch die eines
+  verworfenen Abschnitts bzw. eines fehlgeschlagenen Messpunkts.
+  `calibration_points.raw_json` enthält weiterhin nur das akzeptierte
+  Messfenster. Diagnose und Rohdaten werden nach der AUS-Prüfung bzw.
+  dem begrenzten AUS-Versuch persistiert; ein harter HA-/Speicherausfall
+  kann noch nicht gespeicherte Daten kosten. Ein abgelehnter Messpunkt
+  wird nicht in die Kennlinie übernommen. Das Live-Statusattribut
+  `fault_details` und Lauf-JSON enthalten bei Grenzwertverletzungen
+  Messgröße, Wert und Grenze sowie bei Stabilitätszeitüberschreitung
+  den letzten Fenstervergleich.
 
 Die Option *Adaptive Messdauer (15–60 s mit Referenzmessungen)* ist bei
 Bestandseinträgen ab dem Update standardmäßig aktiv. Über *Neu konfigurieren*
-kann sie deaktiviert werden, um weiterhin alle Messpunkte mit festen 60 s zu
-messen. Die bestehenden Live-Freigaben werden durch ein Update nicht
+kann sie deaktiviert werden, um ausschließlich volle 60-s-Fenster zu nutzen;
+die begrenzte dynamische Einschwingphase bleibt möglich. Die bestehenden Live-Freigaben werden durch ein Update nicht
 erweitert. Die beiden absichtlich fehlschlagenden virtuellen Sicherheitstests
 nutzen weiterhin volle Fenster für reproduzierbare Testabläufe.
 
@@ -140,10 +168,12 @@ zulässige Betriebsweise einschließlich des vollen Stellbereichs prüfen.
    **keine physische Trennung**. Während einer Messung werden alle Phasen,
    die Temperaturen, Meldealter, der bestätigte Sollwert, tatsächliche
    Rückmeldung und die geprüften Grenzen überwacht. Nach Rückmeldebestätigung
-   folgen unverändert 15 s Einschwingen und 15–60 s Messfenster mit neuen Meldungen
-   (bei deaktivierter adaptiver Messdauer wie bisher mindestens 60 s);
-   unzureichende oder instabile Daten im vollständigen Fenster führen zum Abbruch, nicht zu einem
-   automatisch wiederholten Heizversuch.
+   folgen mindestens 15 s Einschwingen und 15–60 s Messfenster mit neuen Meldungen
+   (bei deaktivierter adaptiver Messdauer ausschließlich vollständige 60-s-Fenster).
+   Bei anhaltend instabilem Messfenster gilt das begrenzte Zeitbudget von 180 s
+   ab Stellbefehl. Überwachung und Abbruchbedingungen gelten auch während
+   der verlängerten Einschwingphase. Danach erfolgt die AUS-Prozedur, nicht
+   ein automatisch wiederholter Heizversuch.
 6. *Echte Kalibrierung abbrechen* beendet die Messfahrt mit einem begrenzten
    Nullsetz-/Prüfversuch. Bei nicht bestätigtem Nullzustand, unklarer
    Stellbefehlsausführung, unerwartetem Fehler oder unterbrochener Messfahrt
@@ -180,9 +210,9 @@ Die Integration speichert Daten lokal in `<HA-Konfiguration>/adaptive_power_mana
 | Datei | Inhalt |
 |---|---|
 | `observer.db` | `phase_samples`, `diagnostic_events`, `observer_runs` |
-| `calibration.db` | Getrennt gekennzeichnete Simulations- und reale Läufe, Messpunkte, Kennlinien und Prüfdaten; nur geprüfte reale Läufe können den Live-Kennlinienzeiger aktualisieren |
+| `calibration.db` | Getrennt gekennzeichnete Simulations- und reale Läufe, Messpunkte, Messversuche (auch verworfene Rohdaten), Kennlinien und Prüfdaten; nur geprüfte reale Läufe können den Live-Kennlinienzeiger aktualisieren |
 
-Der Zuordnungs-Hash verhindert, dass verschiedene Hardware-Zuordnungen versehentlich zusammengeführt werden. Bei Updates oder derselben Zuordnung bleiben die Daten erhalten. v0.1.1 ergänzt bestehende Kalibrierungsläufe um eine optionale JSON-Spalte (`details_json`); alte Läufe bleiben unverändert und werden nicht rückwirkend als geprüft ausgegeben. Bei einer geänderten Zuordnung wird ein neues Verzeichnis verwendet; das alte wird nicht gelöscht. Beim Neustart werden unterbrochene Simulationen und reale Läufe als unterbrochen markiert und **nicht** fortgesetzt. Die übergeordnete Datei `<HA-Konfiguration>/adaptive_power_manager/live_guard.db` enthält ausschließlich die persistente Übernahme-/Schutzsperre, auch unabhängig vom Zuordnungs-Hash. Die Zähler auf den Statusentitäten beziehen sich auf die aktuelle Laufzeit.
+Der Zuordnungs-Hash verhindert, dass verschiedene Hardware-Zuordnungen versehentlich zusammengeführt werden. Bei Updates oder derselben Zuordnung bleiben die Daten erhalten. v0.1.1 ergänzt bestehende Kalibrierungsläufe um eine optionale JSON-Spalte (`details_json`); alte Läufe bleiben unverändert und werden nicht rückwirkend als geprüft ausgegeben. v0.3.2 ergänzt die Tabelle `calibration_attempts` additiv; bestehende Tabellen und historische Rohdaten werden nicht verändert. Bei einer geänderten Zuordnung wird ein neues Verzeichnis verwendet; das alte wird nicht gelöscht. Beim Neustart werden unterbrochene Simulationen und reale Läufe als unterbrochen markiert und **nicht** fortgesetzt. Die übergeordnete Datei `<HA-Konfiguration>/adaptive_power_manager/live_guard.db` enthält ausschließlich die persistente Übernahme-/Schutzsperre, auch unabhängig vom Zuordnungs-Hash. Die Zähler auf den Statusentitäten beziehen sich auf die aktuelle Laufzeit.
 
 Es gibt keine Übertragung von Messwerten, Entitäts-IDs, Temperaturen, Zugangsdaten oder Datenbanken an GitHub oder andere Server. Quellmeldungen werden durch Vergleich der Originalzeitstempel im Sekundentakt beobachtet; der gespeicherte Zähler entspricht **nicht** der exakten Anzahl aller HA-Ereignisse. `last_reported` beschreibt eine HA-Schreibmeldung; die tatsächliche Frequenz und Zuverlässigkeit der Geräte muss vor einer späteren Live-Kalibrierung geprüft werden.
 

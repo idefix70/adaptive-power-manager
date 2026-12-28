@@ -9,22 +9,22 @@ import asyncio
 import math
 import time
 from .const import PHASES, REQUIRED_PHASE, ELECTRIC_MAX_AGE
-from .calibration import SETTLE_S, WINDOW_S
+from .calibration import SETTLE_S
 from .telemetry import reading
-from .measurement import MIN_WINDOW_S
+from .measurement import Acquisition, MAX_POINT_S, MAX_ACCEPTED_GAP_S
 
 COMMAND_WAIT=4
 FEEDBACK_WAIT=15
 OFF_ATTEMPTS=3
 OFF_WAIT=12
 SAMPLE_WAIT=1
-WINDOW_EXTRA=30
 SLP_TOL=.011
 ILP_TOL=.05
 
 class LiveFault(Exception):
-    def __init__(self,code,detail=""):
+    def __init__(self,code,detail="",diagnostic=None):
         self.code=code
+        self.diagnostic=diagnostic or {}
         super().__init__(f"{code}: {detail}" if detail else code)
 
 class HALiveIO:
@@ -107,6 +107,7 @@ class LiveRunner:
         self.shutdown_result={"status":"not_checked"}
         self.zero_confirmations=0
         self.timing=None
+        self.last_attempt=None
 
     def _clock(self):
         elapsed=self.io.mono()-self.started
@@ -121,7 +122,10 @@ class LiveRunner:
     @staticmethod
     def _require(r,key):
         if r is None or not r.fresh or r.value is None or not math.isfinite(r.value) or r.reported is None:
-            raise LiveFault("invalid_or_stale_telemetry",key)
+            raise LiveFault("invalid_or_stale_telemetry",key,
+                {"source":key,"status":r.status if r else "missing",
+                 "value":r.value if r else None,"age_s":r.age if r else None,
+                 "unit":r.unit if r else None})
         return r.value
 
     def _phase(self,readings,p,*,limits=True):
@@ -130,10 +134,15 @@ class LiveRunner:
             raise LiveFault("invalid_feedback",f"L{p}")
         if limits:
             l=self.profile.limits[p]
-            if (not l.min_voltage_v<=values["vp"]<=l.max_voltage_v
-                or not -.02<=values["ap"]<=l.max_current_a
-                or not -2<=values["wp"]<=l.max_power_w):
-                raise LiveFault("electrical_limit",f"L{p}")
+            for key,lo,hi,unit in (("vp",l.min_voltage_v,l.max_voltage_v,"V"),
+                                  ("ap",-.02,l.max_current_a,"A"),
+                                  ("wp",-2,l.max_power_w,"W")):
+                val=values[key]
+                if not lo<=val<=hi:
+                    raise LiveFault("electrical_limit",
+                        f"L{p} {key.upper()}={val:g} {unit}, allowed {lo:g}..{hi:g} {unit}",
+                        {"phase":p,"source":f"{key}{p}","value":val,"unit":unit,
+                         "min":lo,"max":hi,"violated":"min" if val<lo else "max"})
         return values
 
     @staticmethod
@@ -145,20 +154,21 @@ class LiveRunner:
         for k in ("bottom","top"):
             v=self._require(readings.get(k),k)
             if v>=self.limit-self.margin:
-                raise LiveFault("temperature_high",k)
+                raise LiveFault("temperature_high",f"{k}={v:g} °C, limit {self.limit-self.margin:g} °C",
+                    {"source":k,"value":v,"unit":"°C","max_exclusive":self.limit-self.margin})
         for p in PHASES:
             v=self._phase(readings,p)
             if target is None or p!=target.phase:
                 if not self._is_off(v):
-                    raise LiveFault("unexpected_active_phase",f"L{p}")
+                    raise LiveFault("unexpected_active_phase",f"L{p}",{"phase":p,"values":v})
             else:
                 x=target.percentage
                 if v["slp"]>x+SLP_TOL or v["ilp"]>x+ILP_TOL:
-                    raise LiveFault("unexpected_feedback",f"L{p}")
+                    raise LiveFault("unexpected_feedback",f"L{p}",{"phase":p,"target":x,"values":v})
                 if confirmed and (abs(v["slp"]-x)>SLP_TOL or abs(v["ilp"]-x)>ILP_TOL):
-                    raise LiveFault("feedback_lost",f"L{p}")
+                    raise LiveFault("feedback_lost",f"L{p}",{"phase":p,"target":x,"values":v})
                 if x==0 and not self._is_off(v):
-                    raise LiveFault("zero_target_not_off",f"L{p}")
+                    raise LiveFault("zero_target_not_off",f"L{p}",{"phase":p,"target":x,"values":v})
 
     def preflight(self):
         self._clock()
@@ -217,6 +227,8 @@ class LiveRunner:
         return False
 
     async def measure(self,target,boundary=False):
+        self.last_attempt={"phase":target.phase,"stage":target.stage,"target":target.percentage,
+                           "raw":[],"details":{"maximum_point_s":MAX_POINT_S}}
         self._clock()
         # Already zero from initial preflight / previous completed point.
         # Check before issuing any command: never silently take over heating.
@@ -226,6 +238,8 @@ class LiveRunner:
             raise LiveFault("shutdown_unconfirmed",self.shutdown_result["reason"])
         self.preflight()
         command_wall=self.io.wall()
+        command_mono=self.io.mono()
+        self.last_attempt["details"]["command_t"]=command_wall
         try:
             await self.io.command(target.phase,target.percentage)
             acknowledged_wall=self.io.wall()
@@ -245,46 +259,54 @@ class LiveRunner:
             await self.io.sleep(SAMPLE_WAIT)
         if confirmed is None:
             raise LiveFault("feedback_timeout",f"L{target.phase}")
+        self.last_attempt["details"]["feedback_confirmed_t"]=self.io.wall()
         while self.io.mono()-confirmed<SETTLE_S:
             self._clock()
             _,r=self.io.read()
             self._guard(r,target,confirmed=True)
             await self.io.sleep(SAMPLE_WAIT)
-        rows=[]
         window=self.timing.begin(target,boundary) if self.timing else None
-        short_complete=False
+        acquisition=Acquisition(window)
+        self.last_attempt["raw"]=acquisition.rows
         previous=None
-        first_mono=None
-        deadline=self.io.mono()+WINDOW_S+WINDOW_EXTRA
-        while self.io.mono()<deadline:
-            self._clock()
-            wall,r=self.io.read()
-            self._guard(r,target,confirmed=True)
-            stamps=self._stamps(r,target.phase)
-            if previous is None or all(a>b for a,b in zip(stamps,previous)):
-                if all(t>command_wall and 0<=wall-t<=8 for t in stamps):
-                    v=self._phase(r,target.phase)
-                    row=dict(t=wall,**v,bottom=r["bottom"].value,top=r["top"].value,
-                             reports={k:r[f"{k}{target.phase}"].reported for k in REQUIRED_PHASE},
-                             thermal_reports={k:r[k].reported for k in ("bottom","top")},mode="live")
-                    rows.append(row)
-                    previous=stamps
-                    if first_mono is None:
-                        first_mono=self.io.mono()
-                    elapsed=self.io.mono()-first_mono
-                    if window is not None:
-                        if window.consider(rows) and elapsed>=MIN_WINDOW_S and rows[-1]["t"]-rows[0]["t"]<WINDOW_S:
-                            short_complete=True
+        # Maximum time from the original command, including feedback and
+        # minimum settling time. No automatic re-command/retry. All guards
+        # continue to run on every poll until the all-phase zero request.
+        deadline=command_mono+MAX_POINT_S
+        try:
+            while self.io.mono()<deadline:
+                self._clock()
+                wall,r=self.io.read()
+                self._guard(r,target,confirmed=True)
+                stamps=self._stamps(r,target.phase)
+                if previous is None or all(a>b for a,b in zip(stamps,previous)):
+                    if all(t>command_wall and 0<=wall-t<=8 for t in stamps):
+                        v=self._phase(r,target.phase)
+                        row=dict(t=wall,**v,bottom=r["bottom"].value,top=r["top"].value,
+                                 reports={k:r[f"{k}{target.phase}"].reported for k in REQUIRED_PHASE},
+                                 thermal_reports={k:r[k].reported for k in ("bottom","top")},mode="live")
+                        if acquisition.rows and not 0<wall-acquisition.rows[-1]["t"]<=MAX_ACCEPTED_GAP_S:
+                            acquisition.rows.append(row)
+                            raise LiveFault("measurement_data_gap",f"L{target.phase}")
+                        previous=stamps
+                        if acquisition.add(row,self.io.mono()):
                             break
-                    if elapsed>=WINDOW_S and len(rows)>=7 and rows[-1]["t"]-rows[0]["t"]>=WINDOW_S:
-                        break
-            await self.io.sleep(SAMPLE_WAIT)
-        if not short_complete and (not rows or first_mono is None or
-                self.io.mono()-first_mono<WINDOW_S or rows[-1]["t"]-rows[0]["t"]<WINDOW_S or len(rows)<7):
-            raise LiveFault("measurement_window_timeout")
+                await self.io.sleep(SAMPLE_WAIT)
+            if acquisition.selected is None:
+                diag=acquisition.diagnostics()
+                assessment=diag["last_full_window"]
+                if assessment is not None:
+                    raise LiveFault("measurement_stability_timeout",
+                        f"L{target.phase} {target.percentage:g}%, spread {assessment['power_spread_w']:.2f} W, trend {assessment['power_half_median_delta_w']:.2f} W",diag)
+                raise LiveFault("measurement_window_timeout",f"L{target.phase} {target.percentage:g}%",diag)
+        finally:
+            self.last_attempt["details"].update(acquisition.diagnostics())
         if not await self.shutdown():
             raise LiveFault("shutdown_unconfirmed",self.shutdown_result["reason"])
         safety={"shutdown":dict(self.shutdown_result)}
         if window is not None:
-            safety["measurement_window"]=window.finish(rows)
-        return rows,command_wall,safety
+            meta=acquisition.metadata()
+            meta["settling_duration_s"]=acquisition.monotonic[acquisition.start_index]-confirmed
+            safety["measurement_window"]=meta
+            self.last_attempt["details"]["measurement_window"]=meta
+        return acquisition.selected,command_wall,safety

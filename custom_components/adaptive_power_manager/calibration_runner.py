@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from .calibration import SETTLE_S, WINDOW_S, synthetic_phase_sample
 from .const import PHASES, REQUIRED_PHASE
+from .measurement import Acquisition, MAX_POINT_S
 
 SCENARIOS = ("normal", "overtemperature", "communication_loss")
 # Virtual test fixtures only; not safe limits or defaults for a real plant.
@@ -94,6 +95,7 @@ class VirtualCalibrationRunner:
         self.shutdown_result = {"status":"not_checked", "attempts":0}
         self.zero_confirmations = 0
         self.timing=None
+        self.last_attempt=None
         self.fault = None
 
     @staticmethod
@@ -204,6 +206,8 @@ class VirtualCalibrationRunner:
 
     def measure(self,target,stop_requested,boundary=False):
         """One virtual point: off check, command, feedback, settle, sample, off."""
+        self.last_attempt={"phase":target.phase,"stage":target.stage,"target":target.percentage,
+                           "raw":[],"details":{"maximum_point_s":MAX_POINT_S}}
         self._check_abort(stop_requested)
         if not self.shutdown():
             raise VirtualFault("shutdown_unconfirmed",self.shutdown_result["reason"])
@@ -211,6 +215,7 @@ class VirtualCalibrationRunner:
         # Recheck thermal/electric state immediately before the virtual command.
         self._guard(self.plant.sample())
         command_time=self.plant.command(target.phase,target.percentage)
+        self.last_attempt["details"]["command_t"]=command_time
         confirmed_time=None
         for _ in range(FEEDBACK_TIMEOUT):
             self._check_abort(stop_requested)
@@ -227,23 +232,32 @@ class VirtualCalibrationRunner:
             self._check_abort(stop_requested)
             rows=self.plant.sample()
             self._guard(rows,target,command_time,confirmed=True)
-        measured=[]
+        self.last_attempt["details"]["feedback_confirmed_t"]=confirmed_time
         window=self.timing.begin(target,boundary) if self.timing else None
-        for i in range(WINDOW_S+1):
-            self._check_abort(stop_requested)
-            if i:
+        acquisition=Acquisition(window)
+        self.last_attempt["raw"]=acquisition.rows
+        try:
+            while self.plant.clock-command_time<MAX_POINT_S:
+                self._check_abort(stop_requested)
+                if acquisition.add(rows[target.phase],self.plant.clock):
+                    break
                 rows=self.plant.sample()
                 self._guard(rows,target,command_time,confirmed=True)
-            measured.append(rows[target.phase])
-            if window is not None and window.consider(measured):
-                break
+            if acquisition.selected is None:
+                raise VirtualFault("measurement_stability_timeout",f"L{target.phase} {target.percentage:g}%")
+        finally:
+            self.last_attempt["details"].update(acquisition.diagnostics())
         if not self.shutdown():
             raise VirtualFault("shutdown_unconfirmed",self.shutdown_result["reason"])
+        measured=acquisition.selected
         safety={"feedback_confirmed_t":confirmed_time,
             "measurement_start_t":measured[0]["t"],"measurement_end_t":measured[-1]["t"],
             "shutdown":dict(self.shutdown_result)}
         if window is not None:
-            safety["measurement_window"]=window.finish(measured)
+            meta=acquisition.metadata()
+            meta["settling_duration_s"]=measured[0]["t"]-confirmed_time
+            safety["measurement_window"]=meta
+            self.last_attempt["details"]["measurement_window"]=meta
         return measured,command_time,safety
 
     def details(self):

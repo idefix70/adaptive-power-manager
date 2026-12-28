@@ -51,7 +51,8 @@ class APMSensor(APMEntity,SensorEntity):
             return {"mode":"simulation","scenario":data.get("calibration_scenario")}
         if self._key=="live_calibration":
             return {"configured":data.get("live_configured"),"error":data.get("live_error"),
-                    "guard":data.get("live_guard"),"quality":data.get("live_quality")}
+                    "guard":data.get("live_guard"),"quality":data.get("live_quality"),
+                    "fault_details":data.get("live_fault_details")}
         if self._key in ("temperature_bottom_status","temperature_top_status"):
             return {"max_report_age_s":data.get("temperature_max_age_s")}
         return None
@@ -61,7 +62,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
     keys=["observer_status","electric_fresh","electric_total","thermal_fresh",
           "thermal_total","stored_phase_samples","temperature_bottom_status","temperature_top_status",
           "temperature_bottom_age","temperature_top_age","preflight","live_calibration",
-          "calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration"]
+          "calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration","live_settling_duration","calibration_settling_duration"]
     async_add_entities([APMSensor(m,k,"s" if k.endswith(("_age","_duration")) else "%" if k in ("calibration_target","live_target") else None,
-        diag=k not in ("calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_calibration","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration"))
+        diag=k not in ("calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_calibration","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration","live_settling_duration","calibration_settling_duration"))
         for k in keys])

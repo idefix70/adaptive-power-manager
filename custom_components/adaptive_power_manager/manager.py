@@ -61,6 +61,7 @@ class Manager(DataUpdateCoordinator):
         self._sim_error=""
         self._sim_quality=None
         self._sim_measurement_duration=None
+        self._sim_settling_duration=None
         self._sim_scenario="normal"
         self._sim_shutdown="idle"
         self._sim_safety=None
@@ -102,7 +103,7 @@ class Manager(DataUpdateCoordinator):
             calibration_count=self._sim_count,calibration_phase=self._sim_phase,
             calibration_target=self._sim_target,calibration_error=self._sim_error,
             calibration_quality=self._sim_quality,
-            calibration_measurement_duration=self._sim_measurement_duration,
+            calibration_measurement_duration=self._sim_measurement_duration,calibration_settling_duration=self._sim_settling_duration,
             calibration_scenario=self._sim_scenario,
             calibration_virtual_safety=self._sim_safety,
             calibration_shutdown=self._sim_shutdown,
@@ -168,7 +169,7 @@ class Manager(DataUpdateCoordinator):
         self._stop_sim=False
         self._sim_status="running"; self._sim_count=0; self._sim_stage="coarse"
         self._sim_phase=None; self._sim_target=None; self._sim_error=""; self._sim_quality=None
-        self._sim_scenario=scenario; self._sim_safety=None; self._sim_measurement_duration=None
+        self._sim_scenario=scenario; self._sim_safety=None; self._sim_measurement_duration=None; self._sim_settling_duration=None
         self._sim_shutdown="in_progress"
         self._sim_test_result="idle" if scenario=="normal" else "in_progress"
         self._publish()
@@ -208,9 +209,11 @@ class Manager(DataUpdateCoordinator):
                 measurement=safety.pop("measurement_window")
                 point=planner.accept(target,rows,command,measurement)
                 point["virtual_safety"]=safety
-                await self._db(self.db.simulation_point,run_id,target.phase,target.stage,target.percentage,point,rows)
+                await self._db(self.db.simulation_point,run_id,target.phase,target.stage,target.percentage,point,rows,runner.last_attempt)
+                runner.last_attempt=None
                 timing.record(target,measurement)
                 self._sim_measurement_duration=round(measurement["duration_s"],1)
+                self._sim_settling_duration=round(measurement["settling_duration_s"],1)
                 self._sim_quality=quality()
                 self._sim_count+=1
                 self._publish()
@@ -253,6 +256,13 @@ class Manager(DataUpdateCoordinator):
                 else:
                     self._sim_test_result="failed"
             if started:
+                if runner.last_attempt is not None:
+                    runner.last_attempt["details"].update(fault_code=fault_code,shutdown=dict(runner.shutdown_result))
+                    try:
+                        await self._db(self.db.failed_attempt,run_id,runner.last_attempt,
+                                       "aborted" if status=="aborted" else "failed",reason)
+                    except Exception:
+                        _LOGGER.exception("Could not save rejected virtual measurement")
                 try:
                     await self._db(self.db.end_simulation,run_id,time.time(),status,reason,
                                    curves if status=="completed" else None,details())

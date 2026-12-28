@@ -47,6 +47,8 @@ class LiveController:
         self.stage="idle"
         self.quality=None
         self.measurement_duration=None
+        self.settling_duration=None
+        self.fault_details=None
 
     @property
     def busy(self):
@@ -73,7 +75,8 @@ class LiveController:
         return dict(live_calibration=self.state(),live_stage=self.stage,live_shutdown=self.shutdown,
                     live_count=self.count,live_phase=self.phase,live_target=self.target,
                     live_error=self.error or self.profile_error,live_quality=self.quality,
-                    live_measurement_duration=self.measurement_duration,
+                    live_fault_details=self.fault_details,
+                    live_measurement_duration=self.measurement_duration,live_settling_duration=self.settling_duration,
                     live_configured=self.profile is not None,live_guard=self.marker)
 
     def publish(self):
@@ -114,8 +117,8 @@ class LiveController:
             self.stop_requested=False
             self.runner().preflight()
         except Exception as exc:
-            self.error=str(exc)[:180];self.armed_until=0;self.publish();return False
-        self.error="";self.armed_until=time.monotonic()+ARM_SECONDS
+            self.error=str(exc)[:180];self.fault_details=getattr(exc,"diagnostic",None);self.armed_until=0;self.publish();return False
+        self.error="";self.fault_details=None;self.armed_until=time.monotonic()+ARM_SECONDS
         self.status="ready"
         self.publish()
         return True
@@ -125,7 +128,7 @@ class LiveController:
                 or self.m._closing or self.reconfiguring or self.armed_until<=time.monotonic() or self.m._status!="monitoring"):
             return False
         self.armed_until=0;self.stop_requested=False
-        self.status="running";self.error="";self.shutdown="in_progress";self.count=0;self.quality=None;self.measurement_duration=None
+        self.status="running";self.error="";self.fault_details=None;self.shutdown="in_progress";self.count=0;self.quality=None;self.measurement_duration=None;self.settling_duration=None
         self.task=self.m.hass.async_create_task(self._run(),name=f"{DOMAIN} LIVE supervised calibration")
         self.publish()
         return True
@@ -147,7 +150,8 @@ class LiveController:
             return {"version":VERSION,"algorithm":"measured_midpoint_v1","mode":"live",
                     "profile":self.profile.metadata(),"temperature_limit_c":self.m.limit,
                     "temperature_margin_c":self.m.margin,"shutdown":dict(runner.shutdown_result),
-                    "zero_confirmations":runner.zero_confirmations,"quality":quality()}
+                    "zero_confirmations":runner.zero_confirmations,"quality":quality(),
+                    "fault_details":self.fault_details}
         try:
             runner.preflight()
             await self.m._db(self.guard.reserve,run_id,self.fingerprint)
@@ -162,10 +166,12 @@ class LiveController:
                 measurement=safety.pop("measurement_window")
                 point=planner.accept(target,rows,command,measurement)
                 point["live_safety"]=safety
-                await self.m._db(self.m.db.live_point,run_id,target.phase,target.stage,target.percentage,point,rows)
+                await self.m._db(self.m.db.live_point,run_id,target.phase,target.stage,target.percentage,point,rows,runner.last_attempt)
+                runner.last_attempt=None
                 timing.record(target,measurement)
                 self.quality=quality()
                 self.measurement_duration=round(measurement["duration_s"],1)
+                self.settling_duration=round(measurement["settling_duration_s"],1)
                 self.count+=1
                 self.publish()
             runner._clock()
@@ -175,8 +181,10 @@ class LiveController:
             status="aborted";reason="cancelled";cancelled=True
         except LiveFault as exc:
             status="aborted" if exc.code=="manual_abort" else "failed";reason=str(exc)
+            self.fault_details={"code":exc.code,**exc.diagnostic}
+            _LOGGER.warning("Live calibration stopped: %s",reason)
         except Exception as exc:
-            status="failed";reason=str(exc)[:180];_LOGGER.exception("Live calibration failed")
+            status="failed";reason=str(exc)[:180];self.fault_details={"code":"unexpected_error","type":type(exc).__name__};_LOGGER.exception("Live calibration failed")
         finally:
             off_confirmed=False
             if owned:
@@ -190,6 +198,15 @@ class LiveController:
                     status="failed";reason=(reason+"; " if reason else "")+"LIVE SHUTDOWN UNCONFIRMED"
                     _LOGGER.critical("Live shutdown unconfirmed; independent/manual shutdown required")
                 if started:
+                    if runner.last_attempt is not None:
+                        self.fault_details=dict(self.fault_details or {},measurement_phase=runner.last_attempt["phase"],
+                                                measurement_target=runner.last_attempt["target"],measurement_stage=runner.last_attempt["stage"])
+                        runner.last_attempt["details"].update(fault_details=self.fault_details,shutdown=dict(runner.shutdown_result))
+                        try:
+                            await self.m._db(self.m.db.failed_attempt,run_id,runner.last_attempt,
+                                             "aborted" if status=="aborted" else "failed",reason)
+                        except Exception:
+                            _LOGGER.exception("Could not save rejected live measurement")
                     try:
                         await self.m._db(self.m.db.end_live,run_id,time.time(),status,reason,
                             curves if status=="completed" else None,details())
@@ -243,7 +260,7 @@ class LiveController:
             self.shutdown="confirmed" if ok else "unconfirmed"
             if ok and clear:
                 await self.m._db(self.guard.release,self.marker["run_id"],self.fingerprint)
-                self.marker=None;self.status="ready";self.error=""
+                self.marker=None;self.status="ready";self.error="";self.fault_details=None
             else:
                 self.error="Manual inspection required" if ok else "LIVE SHUTDOWN UNCONFIRMED"
                 if not ok:

@@ -16,6 +16,8 @@ MIN_VECTORS=10
 MAX_SHORT_GAP_S=3
 FULL_WINDOW_S=60
 FULL_SPREAD_W=20
+MAX_POINT_S=180
+MAX_ACCEPTED_GAP_S=10
 REFERENCE_SHORT_INTERVAL=4
 REQUIRED=("slp","ilp","wp","ap","vp")
 
@@ -70,6 +72,7 @@ class MeasurementTiming:
                             reference_failed=0,reference_not_eligible=0,short_since_reference=0,
                             validated=False,backoff=False,suspect_short_points=0,stage=None,
                             current_seen=False,power_seen=False,measurement_seconds=0.,
+                            accepted_window_seconds=0.,extended_points=0,discarded_vectors=0,
                             max_reference_error_w=None) for p in PHASES}
 
     def begin(self,target,boundary=False):
@@ -88,7 +91,10 @@ class MeasurementTiming:
         q=self.phases[target.phase]
         q["points"]+=1
         q["stage"]=target.stage
-        q["measurement_seconds"]+=meta["duration_s"]
+        q["measurement_seconds"]+=meta.get("acquisition_duration_s",meta["duration_s"])
+        q["accepted_window_seconds"]+=meta["duration_s"]
+        q["extended_points"]+=int(meta.get("discarded_vectors",0)>0)
+        q["discarded_vectors"]+=meta.get("discarded_vectors",0)
         q["current_seen"] |= meta["current_seen"]
         q["power_seen"] |= meta["power_seen"]
         if meta["decision"]=="short":
@@ -119,7 +125,10 @@ class MeasurementTiming:
         suspect=sum(q["suspect_short_points"] for q in self.phases.values())
         return {"enabled":self.enabled,"minimum_window_s":MIN_WINDOW_S,
                 "minimum_vectors":MIN_VECTORS,"maximum_short_gap_s":MAX_SHORT_GAP_S,
-                "full_window_s":FULL_WINDOW_S,"reference_after_short_points":REFERENCE_SHORT_INTERVAL,
+                "full_window_s":FULL_WINDOW_S,"maximum_point_s":MAX_POINT_S,
+                "extended_points":sum(q["extended_points"] for q in self.phases.values()),
+                "discarded_vectors":sum(q["discarded_vectors"] for q in self.phases.values()),
+                "accepted_window_seconds":sum(q["accepted_window_seconds"] for q in self.phases.values()),"reference_after_short_points":REFERENCE_SHORT_INTERVAL,
                 "reference_error_limit_w":min(FULL_SPREAD_W/3,self.error_w/4),
                 "short_points":sum(q["short"] for q in self.phases.values()),
                 "full_points":sum(q["full"] for q in self.phases.values()),
@@ -195,4 +204,86 @@ class WindowPlan:
                 meta.update(reference_result="passed" if passed else "failed",
                             reference_error_w=err,reference_current_error_a=drift_a,
                             reference_feedback_error=drift_ilp)
+        return meta
+
+
+def full_assessment(rows):
+    """Explain precisely which unchanged full-window criteria are satisfied."""
+    if not rows:
+        return {"eligible":False,"count":0}
+    power=[normalized(r) for r in rows]
+    half=len(rows)//2
+    duration=rows[-1]["t"]-rows[0]["t"]
+    gaps=[b["t"]-a["t"] for a,b in zip(rows,rows[1:])]
+    spread=max(power)-min(power)
+    trend=abs(median(power[:half])-median(power[half:])) if half else None
+    current=max(r["ap"] for r in rows)-min(r["ap"] for r in rows)
+    feedback=max(r["ilp"] for r in rows)-min(r["ilp"] for r in rows)
+    return dict(eligible=stable(rows,FULL_WINDOW_S,7,FULL_SPREAD_W)
+                and all(0<g<=MAX_ACCEPTED_GAP_S for g in gaps),
+                count=len(rows),duration_s=duration,power_min_w=min(power),power_max_w=max(power),
+                power_spread_w=spread,power_spread_limit_w=FULL_SPREAD_W,
+                power_half_median_delta_w=trend,power_half_median_limit_w=FULL_SPREAD_W/3,
+                current_spread_a=current,current_spread_limit_a=.15,
+                feedback_spread=feedback,feedback_spread_limit=.02,
+                max_gap_s=max(gaps,default=0))
+
+
+class Acquisition:
+    """Keep every fresh post-settle vector. Short windows use only the initial
+    prefix; if the full prefix is unstable, require a complete stable rolling
+    60-second window. Caller enforces the monotonic command deadline and guards.
+    """
+    def __init__(self,window=None):
+        self.window=window
+        self.rows=[]
+        self.monotonic=[]
+        self.selected=None
+        self.start_index=None
+        self.last_assessment=None
+
+    def add(self,row,mono):
+        self.rows.append(row)
+        self.monotonic.append(mono)
+        rows=self.rows
+        elapsed=mono-self.monotonic[0]
+        if self.window is not None:
+            can_shorten=self.window.consider(rows)
+            if (can_shorten and elapsed>=MIN_WINDOW_S
+                    and rows[-1]["t"]-rows[0]["t"]<FULL_WINDOW_S):
+                self.start_index=0
+                self.selected=list(rows)
+                return True
+        if elapsed<FULL_WINDOW_S or rows[-1]["t"]-rows[0]["t"]<FULL_WINDOW_S:
+            return False
+        # Latest possible start still providing a full 60 s on both clocks.
+        start=0
+        while (start+1<len(rows)
+                and mono-self.monotonic[start+1]>=FULL_WINDOW_S
+                and row["t"]-rows[start+1]["t"]>=FULL_WINDOW_S):
+            start+=1
+        candidate=rows[start:]
+        self.last_assessment=full_assessment(candidate)
+        if self.last_assessment["eligible"]:
+            self.start_index=start
+            self.selected=candidate
+            return True
+        return False
+
+    def diagnostics(self):
+        return dict(acquired_vectors=len(self.rows),
+                    acquisition_duration_s=self.rows[-1]["t"]-self.rows[0]["t"] if self.rows else 0,
+                    last_full_window=self.last_assessment,
+                    maximum_point_s=MAX_POINT_S)
+
+    def metadata(self):
+        if self.selected is None or self.window is None:
+            raise ValueError("No selected measurement")
+        meta=self.window.finish(self.selected)
+        meta.update(acquisition_duration_s=self.rows[-1]["t"]-self.rows[0]["t"],
+                    discarded_vectors=self.start_index,
+                    additional_settle_s=self.monotonic[self.start_index]-self.monotonic[0],
+                    accepted_start_index=self.start_index,
+                    selection="extended_full_window" if self.start_index else "initial_window",
+                    full_assessment=self.last_assessment)
         return meta

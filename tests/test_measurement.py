@@ -3,7 +3,7 @@ import unittest
 from test_apm import CalibrationPlanner, Target, VirtualCalibrationRunner
 from adaptive_power_manager.calibration import synthetic_phase_sample
 from adaptive_power_manager.calibration_core import stable
-from adaptive_power_manager.measurement import MeasurementTiming, early_assessment
+from adaptive_power_manager.measurement import MeasurementTiming, early_assessment, Acquisition
 
 
 def vector(i, power=0, current=0, level=5, phase=1):
@@ -125,6 +125,26 @@ class MeasurementTests(unittest.TestCase):
             planner.accept(t,rows,85,meta)
         rows[-1]["wp"]=0
         self.assertEqual(planner.accept(t,rows,85,meta)["measurement_window"],meta)
+
+    def test_extended_window_keeps_initial_candidate_for_reference_check(self):
+        t=MeasurementTiming(10)
+        measure(t,Target(1,0,"coarse"),[vector(i,100,.5,level=0) for i in range(61)])
+        measure(t,Target(1,5,"coarse"),[vector(i,100,.5) for i in range(61)])
+        target=Target(1,10,"coarse")
+        acq=Acquisition(t.begin(target,boundary=True))
+        for i in range(180):
+            # Early calm, then a different plateau. Keep the early reference
+            # even if it is later excluded during dynamic stabilization.
+            power=100 if i<16 else max(70,100-(i-16)*.8)
+            if acq.add(vector(i,power,.5,level=10),i):
+                break
+        m=acq.metadata()
+        self.assertEqual(m["selection"],"extended_full_window")
+        self.assertEqual(m["early_candidate"]["normalized_median_w"],100)
+        self.assertEqual(m["reference_result"],"failed")
+        t.record(target,m)
+        self.assertEqual(t.details()["suspect_short_points"],1)
+        self.assertGreater(t.details()["measurement_seconds"],t.details()["accepted_window_seconds"])
 
     def test_virtual_full_flow_reference_boundaries(self):
         planner=CalibrationPlanner(error_w=10)

@@ -70,7 +70,7 @@
         "data_description": {
           "temperature_max_age_s": "Nur für Beobachter und lesende Vorprüfung; keine hardwareseitige Schutzfunktion.",
           "calibration_error_w": "Ziel für gemessene Kontrollpunkte; bei Messwertstreuung oder Messpunktbudget ggf. nicht erreichbar.",
-          "adaptive_measurement": "Bei deaktivierter Option werden feste 60-s-Messfenster verwendet. Einschwingzeit und Sicherheitsprüfungen bleiben unverändert."
+          "adaptive_measurement": "Bei deaktivierter Option werden ausschließlich vollständige 60-s-Messfenster verwendet. Bei instabilen Werten wird bis zur festen Zeitgrenze nach einem stabilen Fenster gesucht. Alle Sicherheitsprüfungen bleiben unverändert."
         }
       },
       "live_setup": {
@@ -112,7 +112,7 @@
     "abort": {
       "single_instance_allowed": "Es ist bereits eine Instanz eingerichtet.",
       "reconfigure_successful": "Zuordnung aktualisiert.",
-      "live_interlock": "Reale Messfahrt oder Schutzsperre aktiv. Erst unabhängig abschalten und die Sperre nach manueller Prüfung klären."
+      "live_interlock": "Schutzsperre oder reale Messfahrt aktiv. Nach unabhängigem Abschalten und manueller Anlagenprüfung kann die Sperre mit der dafür vorgesehenen Taste geprüft und zurückgesetzt werden."
     }
   },
   "entity": {
@@ -287,6 +287,12 @@
       },
       "calibration_measurement_duration": {
         "name": "Kalibrierungssimulation – letztes Messfenster"
+      },
+      "live_settling_duration": {
+        "name": "Echte Kalibrierung – letzte Einschwingzeit"
+      },
+      "calibration_settling_duration": {
+        "name": "Kalibrierungssimulation – letzte Einschwingzeit"
       }
     },
     "button": {

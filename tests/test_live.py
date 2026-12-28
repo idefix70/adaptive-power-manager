@@ -13,6 +13,7 @@ from adaptive_power_manager.live_config import LiveProfile,CONFIRMATIONS
 from adaptive_power_manager.live_guard import LiveGuard
 from adaptive_power_manager.live_runner import LiveRunner,LiveFault,HALiveIO
 from adaptive_power_manager.calibration import Target,synthetic_phase_sample
+from adaptive_power_manager.measurement import MeasurementTiming,MAX_POINT_S
 
 def settings():
     # Test fixture only, NOT plant limits.
@@ -60,6 +61,14 @@ class TestIO:
                 if self.fault=="comm" and self.failed: val="unavailable"
                 if self.fault=="overload" and self.levels[p]>0 and k=="wp":val=9999
                 if self.fault=="other" and self.levels[1]>0 and p==2 and k=="slp":val=1
+                elapsed=self.t-self.active_since if self.active_since is not None else 0
+                if self.levels[p]>=60 and k=="wp":
+                    if self.fault in ("settles","late_limit"):
+                        val+=max(0,(90-elapsed)*.6)
+                    elif self.fault=="persistent_drift":
+                        val+=110-.6*elapsed
+                if self.fault=="late_limit" and self.active_since is not None and elapsed>=100 and p==3 and k=="vp":
+                    val=251
                 stamp=w if self.fault!="stale" else w-30
                 vals[f"{k}{p}"]=reading(f"{k}{p}",val,u,stamp,w)
         vals["bottom"]=reading("bottom",45,"°C",w,w)
@@ -93,6 +102,59 @@ class LiveUnitTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await r.shutdown(),confirmed,fault)
             if confirmed:self.assertFalse(any(r.io.levels.values()))
             if not confirmed:self.assertEqual(r.shutdown_result["status"],"unconfirmed")
+    async def test_drifting_point_extends_until_full_stable_window(self):
+        r=self.runner("settles")
+        r.timing=MeasurementTiming(10)
+        rows,command,safety=await r.measure(Target(1,60,"coarse"))
+        m=safety["measurement_window"]
+        self.assertEqual(m["selection"],"extended_full_window")
+        self.assertEqual(m["decision"],"full")
+        self.assertGreater(m["additional_settle_s"],0)
+        self.assertGreater(m["settling_duration_s"],15)
+        self.assertGreaterEqual(m["duration_s"],60)
+        self.assertEqual(r.last_attempt["raw"][m["accepted_start_index"]:],rows)
+        self.assertGreater(len(r.last_attempt["raw"]),len(rows))
+        self.assertTrue(m["full_assessment"]["eligible"])
+        self.assertLessEqual(rows[-1]["t"]-command,MAX_POINT_S)
+        self.assertEqual([x for x in r.io.commands if x[1]>0],[(1,60)])
+        self.assertFalse(any(r.io.levels.values()))
+
+    async def test_persistent_drift_times_out_without_nonzero_retry(self):
+        r=self.runner("persistent_drift")
+        r.timing=MeasurementTiming(10)
+        with self.assertRaisesRegex(LiveFault,"measurement_stability_timeout") as cm:
+            await r.measure(Target(1,60,"coarse"))
+        d=cm.exception.diagnostic
+        self.assertFalse(d["last_full_window"]["eligible"])
+        self.assertGreater(d["last_full_window"]["power_spread_w"],20)
+        self.assertEqual(d["acquired_vectors"],len(r.last_attempt["raw"]))
+        self.assertLessEqual(r.io.t-r.io.active_since,MAX_POINT_S)
+        self.assertTrue(await r.shutdown())
+        self.assertFalse(any(r.io.levels.values()))
+        self.assertEqual([x for x in r.io.commands if x[1]>0],[(1,60)])
+
+    async def test_manual_abort_during_extended_window(self):
+        r=self.runner("persistent_drift")
+        r.timing=MeasurementTiming(10)
+        r.stop_requested=lambda:r.io.active_since is not None and r.io.t-r.io.active_since>=100
+        with self.assertRaisesRegex(LiveFault,"manual_abort"):
+            await r.measure(Target(1,60,"coarse"))
+        self.assertGreater(len(r.last_attempt["raw"]),60)
+        self.assertTrue(await r.shutdown())
+        self.assertFalse(any(r.io.levels.values()))
+        self.assertEqual([x for x in r.io.commands if x[1]>0],[(1,60)])
+
+    async def test_other_phase_limit_still_aborts_during_extended_window(self):
+        r=self.runner("late_limit")
+        r.timing=MeasurementTiming(10)
+        with self.assertRaisesRegex(LiveFault,"electrical_limit: L3 VP=251 V") as cm:
+            await r.measure(Target(1,60,"coarse"))
+        self.assertEqual(cm.exception.diagnostic,{"phase":3,"source":"vp3","value":251.,
+                         "unit":"V","min":210.,"max":250.,"violated":"max"})
+        self.assertGreater(len(r.last_attempt["raw"]),60)
+        self.assertTrue(await r.shutdown())
+        self.assertFalse(any(r.io.levels.values()))
+
     async def test_stale_before_commands(self):
         r=self.runner("stale")
         with self.assertRaises(LiveFault):
@@ -216,6 +278,29 @@ class LiveControllerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(timing["suspect_short_points"],0)
             raw=json.loads(db.execute("select raw_json from calibration_points limit 1").fetchone()[0])
             self.assertTrue(all(r["mode"]=="live" for r in raw))
+    async def test_failed_unstable_point_persists_all_rejected_raw_vectors(self):
+        io=self.enable("persistent_drift")
+        c=self.manager.live
+        self.assertTrue(c.arm());self.assertTrue(c.start())
+        await asyncio.wait_for(c.task,20)
+        self.assertEqual(c.status,"failed")
+        self.assertIn("measurement_stability_timeout",c.error)
+        self.assertEqual(c.shutdown,"confirmed")
+        self.assertEqual(c.guard.get()["state"],"latched")
+        self.assertFalse(any(io.levels.values()))
+        with sqlite3.connect(self.manager.db.calibration) as db:
+            attempt=db.execute("select phase,target,status,reason,details_json,raw_json from calibration_attempts where status='failed'").fetchone()
+            self.assertEqual(attempt[:3],(1,60.,"failed"))
+            self.assertIn("measurement_stability_timeout",attempt[3])
+            d=json.loads(attempt[4]);raw=json.loads(attempt[5])
+            self.assertGreater(len(raw),60)
+            self.assertEqual(d["acquired_vectors"],len(raw))
+            self.assertFalse(d["last_full_window"]["eligible"])
+            self.assertEqual(d["shutdown"]["status"],"confirmed")
+            self.assertEqual(db.execute("select count(*) from calibration_points where target=60").fetchone()[0],0)
+            self.assertEqual(db.execute("select count(*) from calibration_attempts where status='accepted'").fetchone()[0],12)
+            self.assertEqual(db.execute("select count(*) from current_live_curve").fetchone()[0],0)
+
     async def test_real_fault_latched_no_curve_and_recovery_only_zero(self):
         io=self.enable("comm");c=self.manager.live
         self.assertTrue(c.arm());self.assertTrue(c.start())

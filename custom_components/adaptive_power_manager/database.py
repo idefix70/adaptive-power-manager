@@ -49,6 +49,11 @@ class Database:
                 run_id TEXT NOT NULL REFERENCES calibration_runs(id), phase INTEGER NOT NULL,
                 stage TEXT NOT NULL, target REAL NOT NULL, summary_json TEXT NOT NULL, raw_json TEXT NOT NULL,
                 PRIMARY KEY(run_id,phase,target));
+            CREATE TABLE IF NOT EXISTS calibration_attempts (
+                run_id TEXT NOT NULL REFERENCES calibration_runs(id), phase INTEGER NOT NULL,
+                stage TEXT NOT NULL, target REAL NOT NULL, status TEXT NOT NULL,
+                reason TEXT, details_json TEXT NOT NULL, raw_json TEXT NOT NULL,
+                PRIMARY KEY(run_id,phase,target));
             CREATE TABLE IF NOT EXISTS calibration_curves (
                 run_id TEXT NOT NULL REFERENCES calibration_runs(id), phase INTEGER NOT NULL,
                 knots_json TEXT NOT NULL, PRIMARY KEY(run_id,phase));
@@ -81,7 +86,7 @@ class Database:
         with self.connect(self.calibration) as db:
             db.execute("INSERT INTO calibration_runs(id,started_utc,mode,status,details_json) VALUES(?,?,'simulation','running',?)",
                        (run_id,utc(ts),js(details or {})))
-    def simulation_point(self,run_id,p,stage,target,summary,rows):
+    def simulation_point(self,run_id,p,stage,target,summary,rows,attempt=None):
         if not rows or any(r.get("mode")!="simulation" for r in rows):
             raise ValueError("Only synthetic measurements allowed")
         with self.connect(self.calibration) as db:
@@ -89,6 +94,24 @@ class Database:
                 raise ValueError("Not a running simulation")
             db.execute("INSERT INTO calibration_points VALUES(?,?,?,?,?,?)",
                        (run_id,p,stage,target,js(summary),js(rows)))
+            if attempt is not None:
+                self._attempt(db,run_id,attempt,"accepted",None)
+
+    @staticmethod
+    def _attempt(db,run_id,attempt,status,reason):
+        db.execute("INSERT INTO calibration_attempts VALUES(?,?,?,?,?,?,?,?)",
+                   (run_id,attempt["phase"],attempt["stage"],attempt["target"],status,reason,
+                    js(attempt["details"]),js(attempt["raw"])))
+
+    def failed_attempt(self,run_id,attempt,status,reason):
+        """Persist post-settle raw evidence only after shutdown attempt."""
+        if status not in ("failed","aborted"):
+            raise ValueError("Invalid attempt status")
+        with self.connect(self.calibration) as db:
+            if db.execute("SELECT status FROM calibration_runs WHERE id=?",(run_id,)).fetchone()!=("running",):
+                raise ValueError("Run is not active")
+            self._attempt(db,run_id,attempt,status,reason)
+
     def end_simulation(self,run_id,ts,status,reason="",curves=None,details=None):
         """Simulation results can NEVER become a current live curve."""
         with self.connect(self.calibration) as db:
@@ -117,7 +140,7 @@ class Database:
             db.execute("INSERT INTO calibration_runs(id,started_utc,mode,status,details_json) VALUES(?,?,'live','running',?)",
                        (run_id,utc(ts),js(details)))
 
-    def live_point(self,run_id,p,stage,target,summary,rows):
+    def live_point(self,run_id,p,stage,target,summary,rows,attempt=None):
         if not rows or any(r.get("mode")!="live" for r in rows):
             raise ValueError("Only real samples allowed in live calibration")
         if summary.get("live_safety",{}).get("shutdown",{}).get("status")!="confirmed":
@@ -127,6 +150,9 @@ class Database:
                 raise ValueError("Not a running live calibration")
             db.execute("INSERT INTO calibration_points VALUES(?,?,?,?,?,?)",
                        (run_id,p,stage,target,js(summary),js(rows)))
+            if attempt is not None:
+                self._attempt(db,run_id,attempt,"accepted",None)
+
 
     def end_live(self,run_id,ts,status,reason,curves,details):
         """Atomic candidate-curve storage; selector only for a fully checked,
