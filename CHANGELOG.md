@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4 – Offline time-dependent curve analysis and drift simulation
+- Analyze historical raw live acquisitions including failed points, older accepted windows and separately identified observer segments outside live runs. Preserve phase, target, time origin, sample coverage, voltage-normalized and raw trends, and historical source; no extrapolation or cross-source fusion.
+- Compare first/last observed full windows descriptively using unchanged stability criteria. Synthetic three-phase example with distinct drift profiles, 0–100% grid and two prior-load cases; isolated from real telemetry and actuation.
+- Two explicit buttons, two translated diagnostic sensors, full reports in existing observer_runs table. Bounded input; no schema change and no live curve promotion.
+- All live calibration criteria, safety checks, interlock and actuator code remain unchanged.
+
 ## 0.3.3 – Passive power-drift diagnostics
 - Independent read-only diagnostics for all three phases during constant command/feedback; fresh coherent vectors, bounded rolling 60-second windows, raw and approximately voltage-normalized trends, no actuator or calibration coupling.
 - Diagnostic threshold uses the configured interpolation tolerance; no hardware-specific power ranges or inferred thermal state. Invalid or interrupted telemetry ends a segment.
