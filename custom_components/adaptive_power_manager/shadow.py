@@ -1,7 +1,7 @@
 """Read-only HA shadow experiment. No real control path or calibration coupling."""
 import logging
-from .cascade import (Cascade, Model, ShadowConfig, ZERO, grid_export,
-                      ROTATION_EVENT, SAMPLE_EVENT)
+from .cascade import (Cascade, Model, ShadowConfig, ZERO, grid_export, reserve_w,
+                      usable_surplus, power_components, ROTATION_EVENT, SAMPLE_EVENT)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,8 +34,8 @@ class ShadowCascade:
         self.status = "disabled"
         self.reason = None
         self.summary = {}
-        self.energy = {"observed_seconds":0., "export_wh":0., "modeled_capture_wh":0.,
-                       "modeled_extra_import_wh":0.}
+        self.reserve_value = None
+        self.energy = {"observed_seconds":0., **{k.removesuffix("_w")+"_wh":0. for k in power_components(0.,0.,0.)}}
 
     async def restore(self,manager):
         try:
@@ -50,28 +50,36 @@ class ShadowCascade:
         self.model.off()
         self.last_mono = None
 
-    def _data(self,status,reason,export=None,target=ZERO,power=ZERO):
+    def _data(self,status,reason,export=None,target=ZERO,power=ZERO,reserve=None):
         self.status,self.reason=status,reason
-        surplus = max(0.,export) if export is not None else None
+        self.reserve_value=reserve
+        raw_surplus=max(0.,export) if export is not None else None
+        surplus=usable_surplus(export,reserve)
+        components=power_components(export,reserve,sum(power)) if surplus is not None else None
         self.summary = {"mode":"shadow_model_only","reason":reason,
             "eligible_for_live_control":False,"eligible_for_live_curve":False,
             "lead_phase":self.cascade.lead,
             "activation_order":list(self.cascade.order),
             "rotation_count":self.cascade.cycles,"cycle_active":self.cascade.active,
             "grid_export_w":round(export,2) if export is not None else None,
-            "available_surplus_w":round(surplus,2) if surplus is not None else None,
+            "available_surplus_w":round(raw_surplus,2) if raw_surplus is not None else None,
+            "reserve_w":round(reserve,2) if reserve is not None else None,
+            "usable_surplus_w":round(surplus,2) if surplus is not None else None,
+            "modeled_remaining_grid_export_w":round(export-sum(power),2) if surplus is not None else None,
+            "modeled_reserve_consumption_w":round(components["modeled_reserve_consumption_w"],2) if components is not None else None,
             "virtual_target_w":{str(p):round(target[p-1],2) for p in (1,2,3)},
             "modeled_power_w":{str(p):round(power[p-1],2) for p in (1,2,3)},
             "modeled_output_pct":{str(p):round(self.model.levels[p-1],3) for p in (1,2,3)},
             "assumed_model_caps_w":list(self.model.caps),
             "unallocated_target_w":round(max(0.,surplus-sum(target)),2) if surplus is not None else None,
-            "modeled_extra_import_w":round(max(0.,sum(power)-surplus),2) if surplus is not None else None,
+            "modeled_extra_import_w":round(components["modeled_extra_import_w"],2) if components is not None else None,
             "interval_energy":{k:round(v,4) for k,v in self.energy.items()}}
         if self.config:
             self.summary.update(zero_wait_s=self.config.zero_wait_s,hysteresis_w=self.config.hysteresis_w)
 
     async def update(self,manager,readings,wall,mono):
         old_status=self.status
+        old_reserve=self.reserve_value
         old_lead,old_cycles=self.cascade.lead,self.cascade.cycles
         rotated = False
         rotation_saved = False
@@ -99,16 +107,26 @@ class ShadowCascade:
                 self.interrupt()
                 self._data("disabled","not_enabled")
                 return
+            # Input_number is a persistent setting, not a sensor sample.
+            # Do not impose a freshness timeout on an unchanged valid setting.
+            helper=manager.hass.states.get(config.reserve_entity) if config.reserve_entity else None
+            reserve=reserve_w(helper.state if helper else None,
+                              helper.attributes.get("unit_of_measurement") if helper else None)
+            if reserve is None:
+                self.interrupt()
+                self._data("waiting_for_reserve",
+                           "reserve_helper_not_configured" if not config.reserve_entity else
+                           "reserve_helper_missing" if helper is None else "reserve_helper_invalid")
             # Actual heaters must be idle and telemetry valid, so measured
             # export is not already reduced by their actual consumption.
             # Preflight is read-only, not a bypass or modification of live guards.
-            if (manager.live.busy or manager._sim_task is not None and not manager._sim_task.done()
+            elif (manager.live.busy or manager._sim_task is not None and not manager._sim_task.done()
                     or manager._preflight!="telemetry_ok" or manager._status!="monitoring"
                     or any(readings[f"{k}{p}"].reported is None
                            or readings[f"{k}{p}"].reported<=manager.boot_wall
                            for p in (1,2,3) for k in ("slp","ilp","wp","ap","vp"))):
                 self.interrupt()
-                self._data("blocked","actual_heaters_or_telemetry_not_ready")
+                self._data("blocked","actual_heaters_or_telemetry_not_ready",reserve=reserve)
             else:
                 state=manager.hass.states.get(config.grid_entity)
                 stamp=getattr(state,"last_reported",None)
@@ -118,36 +136,36 @@ class ShadowCascade:
                                    stamp,wall,manager.boot_wall,config.sign)
                 if export is None:
                     self.interrupt()
-                    self._data("waiting_for_data","grid_report_invalid_or_stale")
+                    self._data("waiting_for_data","grid_report_invalid_or_stale",reserve=reserve)
                 elif self.cascade.last_stamp is not None and stamp < self.cascade.last_stamp:
                     self.interrupt()
-                    self._data("waiting_for_data","grid_report_regressed")
+                    self._data("waiting_for_data","grid_report_regressed",reserve=reserve)
                 else:
                     dt=mono-self.last_mono if self.last_mono is not None else 0.
                     if dt>2.5 or dt<0:
                         self.interrupt()
                         dt=0.
-                    # Positive export is what would remain available for the
-                    # fictional load. Import is not silently made into export.
-                    surplus=max(0.,export)
+                    # Only the net export beyond the user-selected reserve
+                    # may be assigned. The reserve is read again every tick.
+                    surplus=usable_surplus(export,reserve)
                     target,rotated=self.cascade.step(surplus,config.caps,stamp,
                         self.model.confirmed_zero(),config.zero_wait_s,config.hysteresis_w)
                     power=self.model.step(target,mono)
                     self.last_mono=mono
                     self.energy["observed_seconds"]+=dt
-                    self.energy["export_wh"]+=surplus*dt/3600
-                    self.energy["modeled_capture_wh"]+=min(surplus,sum(power))*dt/3600
-                    self.energy["modeled_extra_import_wh"]+=max(0.,sum(power)-surplus)*dt/3600
+                    for key,value in power_components(export,reserve,sum(power)).items():
+                        self.energy[key.removesuffix("_w")+"_wh"]+=value*(dt/3600)
                     if rotated:
                         # Commit before exposing the next lead. No write to
                         # calibration DB or live guard, even when interlocked.
                         await manager._db(manager.db.observer_event,wall,ROTATION_EVENT,
                             {"previous_lead":old_lead,"next_lead":self.cascade.lead,
-                             "rotation_count":self.cascade.cycles,"mode":"shadow_model_only"})
+                             "rotation_count":self.cascade.cycles,"mode":"shadow_model_only",
+                             "grid_export_w":export,"reserve_w":reserve,"usable_surplus_w":surplus})
                         rotation_saved = True
                     status="active" if surplus>0 else "zero_wait" if self.cascade.active else "idle"
-                    self._data(status,None,export,target,power)
-            if (old_status!=self.status or was_active!=self.cascade.active or rotated
+                    self._data(status,None,export,target,power,reserve)
+            if (old_status!=self.status or old_reserve!=self.reserve_value or was_active!=self.cascade.active or rotated
                     or self.last_log is None or mono-self.last_log>=60):
                 await manager._db(manager.db.observer_event,wall,SAMPLE_EVENT,
                     dict(self.summary,status=self.status))
