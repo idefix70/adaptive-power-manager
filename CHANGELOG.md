@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.10 – Split net-power input and historical PV search
+- Optional separate nonnegative import sensor alongside feed-in sensor; signed single-sensor compatibility. Validate both sources, combine export minus import, require paired report advancement for virtual zero rotation, expose component values and skew.
+- Align historical channels independently without extending one channel's hold from another. Report actual covered net reference, per-channel coverage and net import separately from modeled additional import.
+- Search up to ten recent days in complete hourly windows for covered useful surplus. Run the existing matched strategy replay on the best recorded window, with independently labelled smooth/cloud-step fictional added-PV stress profiles on the best-covered historical pattern. A direction-only fallback is synthetic only; no missing complement is used in real reference replay.
+- New option and translated background search button/status, progress and bounded reports in the existing observer_runs table, with no live actuation, real guard/calibration or schema changes.
+
 ## 0.3.9 – Read-only historical PV cascade replay
 - On-demand Recorder state-history replay for the configured signed grid W/kW sensor, selectable 1–24 h window, end offset, and explicitly bounded historical state hold. Read recorded units, exclude invalid/unrecorded gaps and do not infer fresh reports from unchanged values. Document coverage and model interruptions.
 - Matched fictional plant comparisons across symmetric/fast downward strategy, additional sampled reporting delay, and different frozen hypothetical reserves. Evaluate only common covered reference seconds; no simulated energy attributed to gaps.
