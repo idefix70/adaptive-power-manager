@@ -495,7 +495,10 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         result=await tick(0,-1000)
         self.assertEqual(result["lead_phase"],1)
         self.assertEqual(result["virtual_target_w"],{"1":900.,"2":0.,"3":0.})
-        for t in range(1,80):
+        for t in range(1,30):
+            await tick(t,-1000)
+        self.assertTrue(self.manager.shadow.summary["cycle_heated"])
+        for t in range(30,80):
             await tick(t,0)
         self.assertEqual(self.manager.shadow.cascade.lead,2)
         self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(2,1))
@@ -511,11 +514,28 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((restarted.cascade.lead,restarted.cascade.cycles),(2,1))
         self.manager.shadow=restarted
         self.assertEqual((await tick(90,-1000))["virtual_target_w"]["2"],900.)
-        for t in range(91,160):
+        for t in range(91,120):
+            await tick(t,-1000)
+        for t in range(120,180):
             await tick(t,0)
+        self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(3,2))
+        # Winter spikes: three cycles with positive targets but no model heat.
+        self.hass.states["input_number.reserve"].state="50"
+        for start,export in ((180,53.9),(188,56.8),(196,56.8)):
+            result=await tick(start,-export)
+            self.assertEqual(result["lead_phase"],3)
+            self.assertFalse(result["cycle_heated"])
+            self.assertGreater(sum(result["virtual_target_w"].values()),0)
+            for t in range(start+1,start+8):
+                result=await tick(t,0)
+            self.assertEqual(result["last_cycle_result"],"no_heat_ignored")
+        self.assertEqual(result["ignored_no_heat_cycles"],3)
         self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(3,2))
         with sqlite3.connect(self.manager.db.observer) as con:
             self.assertEqual(con.execute("select count(*) from observer_runs where event_type=?",(ROTATION_EVENT,)).fetchone()[0],2)
+            import json
+            events=con.execute("select details_json from observer_runs where event_type=?",(ROTATION_EVENT,)).fetchall()
+            self.assertTrue(all(json.loads(e[0])["confirmed_peak_model_w"]>1 for e in events))
         with sqlite3.connect(self.manager.db.calibration) as con:
             self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
             self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
