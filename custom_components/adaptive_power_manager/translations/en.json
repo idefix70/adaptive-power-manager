@@ -351,6 +351,17 @@
           "no_data": "No usable data",
           "failed": "Analysis failed"
         }
+      },
+      "virtual_feedback": {
+        "name": "Virtual power feedback",
+        "state": {
+          "idle": "Idle",
+          "running": "Simulation running",
+          "completed": "Simulation complete",
+          "limited": "Limited analysis",
+          "no_data": "No usable data",
+          "failed": "Simulation failed"
+        }
       }
     },
     "button": {
@@ -383,6 +394,9 @@
       },
       "drift_model_simulate": {
         "name": "Simulate drift model (all phases)"
+      },
+      "virtual_feedback_start": {
+        "name": "Test virtual power feedback (all phases)"
       }
     }
   }
