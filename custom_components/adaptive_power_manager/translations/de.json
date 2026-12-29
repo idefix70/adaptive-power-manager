@@ -398,6 +398,17 @@
           "no_data": "Keine auswertbaren historischen Messwerte",
           "failed": "Historische Simulation fehlgeschlagen"
         }
+      },
+      "grid_search": {
+        "name": "PV-Kaskade – automatische Historiensuche",
+        "state": {
+          "idle": "Bereit",
+          "running": "Historie wird durchsucht und simuliert",
+          "completed": "Historiensuche abgeschlossen",
+          "limited": "Historiensuche – begrenzte Aussagekraft",
+          "no_data": "Keine auswertbaren historischen Messwerte",
+          "failed": "Historiensuche fehlgeschlagen"
+        }
       }
     },
     "button": {
@@ -439,6 +450,9 @@
       },
       "grid_history_start": {
         "name": "Historische PV-Kaskade simulieren"
+      },
+      "grid_search_start": {
+        "name": "PV-Historie automatisch durchsuchen und simulieren"
       }
     }
   },
@@ -446,25 +460,29 @@
     "step": {
       "init": {
         "title": "Virtuelle PV-Kaskadenregelung",
-        "description": "Ausschließlich virtuelle Berechnung. Die Maximalleistungen sind Modellannahmen und keine geprüften Hardwaregrenzen. Vorzeichen der Netzeinspeisung anhand des Sensors prüfen. Keine Änderung der Live-Konfiguration. Für den Schattenbetrieb ist ein Zahlen-Helfer (input_number) mit Einheit W erforderlich. Seine Reserve wird bei jeder Berechnung abgezogen.",
+        "description": "Ausschließlich virtuelle Berechnung. Die Maximalleistungen sind Modellannahmen und keine geprüften Hardwaregrenzen. Vorzeichen der Netzeinspeisung anhand des Sensors prüfen. Keine Änderung der Live-Konfiguration. Für den Schattenbetrieb ist ein Zahlen-Helfer (input_number) mit Einheit W erforderlich. Seine Reserve wird bei jeder Berechnung abgezogen. Optional separaten Netzbezug auswählen; beide Sensoren müssen W oder kW als nichtnegative Beträge melden.",
         "data": {
           "shadow_enabled": "PV-Schattenbetrieb aktivieren (nur lesend)",
           "grid_sign": "Vorzeichen der Netzeinspeisung",
           "zero_wait_s": "Wartezeit bei bestätigtem Nullzustand (s)",
           "cascade_hysteresis_w": "Zuschaltreserve für weitere Heizstäbe (W)",
-          "grid_entity": "Netzleistung am Netzanschlusspunkt (W oder kW, optional)",
+          "grid_entity": "Netzleistung oder Einspeisung (W oder kW)",
           "virtual_cap_w1": "Angenommene virtuelle Maximalleistung L1 (W)",
           "virtual_cap_w2": "Angenommene virtuelle Maximalleistung L2 (W)",
           "virtual_cap_w3": "Angenommene virtuelle Maximalleistung L3 (W)",
           "reserve_entity": "Überschussreserve (Zahlen-Helfer in W)",
           "history_hours": "PV-Historie: Dauer (Stunden)",
           "history_offset_hours": "PV-Historie: Ende vor so vielen Stunden",
-          "history_hold_s": "PV-Historie: maximale angenommene Haltedauer eines Werts (s)"
+          "history_hold_s": "PV-Historie: maximale angenommene Haltedauer eines Werts (s)",
+          "grid_import_entity": "Separater Netzbezug (W oder kW, optional)",
+          "history_scan_days": "Automatische PV-Historiensuche: Tage"
         },
         "data_description": {
           "history_hours": "1–24 Stunden; liest nur die vorhandene Recorder-Historie des ausgewählten Netzsensors.",
           "history_offset_hours": "0 = bis etwa jetzt (60 s Abstand zur Aufzeichnung); 24 = Ende vor einem Tag. Ältere Auswahl nur bei vorhandener Historie.",
-          "history_hold_s": "Nur Offline-Annahme (1–60 s), keine Live-Meldefrist. Größere Lücken werden ausgelassen; Recorder-Zustandsänderungen beweisen keine frischen Meldungen."
+          "history_hold_s": "Nur Offline-Annahme (1–60 s), keine Live-Meldefrist. Größere Lücken werden ausgelassen; Recorder-Zustandsänderungen beweisen keine frischen Meldungen.",
+          "grid_import_entity": "Nur bei getrennten nichtnegativen Sensoren: oben Einspeisung auswählen, Vorzeichen Einspeisung +. Beide Werte werden unabhängig geprüft; Netzleistung = Einspeisung minus Bezug.",
+          "history_scan_days": "1–10 Tage; vollständige Stundenfenster. Auswertung rein virtuell, keine Änderung des Reserve-Helfers."
         }
       }
     },
@@ -472,7 +490,8 @@
       "invalid_shadow_options": "Zum Aktivieren bitte Netzsensor und Vorzeichen auswählen und gültige Werte eingeben.",
       "invalid_grid_source": "Netzsensor fehlt oder ist bereits einer Heizstabmessung zugeordnet.",
       "reserve_required": "Bitte einen Zahlen-Helfer für die Überschussreserve auswählen.",
-      "reserve_missing": "Der ausgewählte Zahlen-Helfer existiert nicht."
+      "reserve_missing": "Der ausgewählte Zahlen-Helfer existiert nicht.",
+      "invalid_split_grid": "Bei getrennten Sensoren zwei verschiedene Entitäten auswählen und Vorzeichen Einspeisung + verwenden."
     }
   }
 }
