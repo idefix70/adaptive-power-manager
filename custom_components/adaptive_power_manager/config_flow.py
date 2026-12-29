@@ -176,21 +176,31 @@ class ShadowOptionsFlow(config_entries.OptionsFlow):
         supplied=old if user_input is None else user_input
         if user_input is not None:
             try:
+                import_source=user_input.get("grid_import_entity")
+                if import_source and (user_input.get("grid_sign")!="export_positive"
+                        or not user_input.get("grid_entity") or import_source==user_input.get("grid_entity")):
+                    errors["grid_import_entity"]="invalid_split_grid"
+                    raise ValueError("invalid split grid")
                 profile=ShadowConfig.from_options(user_input)
                 ReplayOptions.from_options(user_input)
                 if profile.grid_entity and (profile.grid_entity in self.config_entry.data["entities"].values()
                         or self.hass.states.get(profile.grid_entity) is None):
                     errors["grid_entity"]="invalid_grid_source"
+                if profile.import_entity and (profile.import_entity in self.config_entry.data["entities"].values()
+                        or self.hass.states.get(profile.import_entity) is None):
+                    errors["grid_import_entity"]="invalid_grid_source"
                 if profile.enabled and not profile.reserve_entity:
                     errors["reserve_entity"]="reserve_required"
                 elif profile.enabled and self.hass.states.get(profile.reserve_entity) is None:
                     errors["reserve_entity"]="reserve_missing"
             except (ValueError,TypeError):
-                errors["base"]="invalid_shadow_options"
+                if not errors:
+                    errors["base"]="invalid_shadow_options"
             if not errors:
                 data=dict(old,**user_input)
                 data["grid_entity"]=user_input.get("grid_entity") or ""
                 data["reserve_entity"]=user_input.get("reserve_entity") or ""
+                data["grid_import_entity"]=user_input.get("grid_import_entity") or ""
                 return self.async_create_entry(title="",data=data)
         schema={
             vol.Required("shadow_enabled",default=supplied.get("shadow_enabled",False)):bool,
@@ -207,11 +217,15 @@ class ShadowOptionsFlow(config_entries.OptionsFlow):
             ("history_hours",24,1,MAX_HOURS),
             ("history_offset_hours",0,0,MAX_OFFSET_HOURS),
             ("history_hold_s",MAX_GRID_AGE_S,1,MAX_HOLD_S),
+            ("history_scan_days",7,1,10),
         ):
             schema[vol.Required(key,default=supplied.get(key,default))]=vol.All(
                 vol.Coerce(int),vol.Range(min=lo,max=hi))
         entity=supplied.get("grid_entity")
         schema[vol.Optional("grid_entity",default=entity) if entity else vol.Optional("grid_entity")]=(
+            selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")))
+        import_entity=supplied.get("grid_import_entity")
+        schema[vol.Optional("grid_import_entity",default=import_entity) if import_entity else vol.Optional("grid_import_entity")]=(
             selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")))
         helper=supplied.get("reserve_entity")
         schema[vol.Optional("reserve_entity",default=helper) if helper else vol.Optional("reserve_entity")]=(
