@@ -476,7 +476,10 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         from adaptive_power_manager.cascade import ROTATION_EVENT
         before=self.manager.live.data().copy()
         self.entry.options={"shadow_enabled":True,"grid_entity":"sensor.grid_power",
-                            "grid_sign":"export_negative","zero_wait_s":2}
+                            "grid_sign":"export_negative","zero_wait_s":2,
+                            "reserve_entity":"input_number.reserve"}
+        self.hass.states["input_number.reserve"]=types.SimpleNamespace(
+            state="100",attributes={"unit_of_measurement":"W"})
         base=time.time()+1
         async def tick(t,grid,heater=0,stamp=None):
             wall=base+t
@@ -489,7 +492,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.shadow.update(self.manager,rd,wall,float(t))
             return self.manager.shadow.summary
         # All HA service calls are forbidden by the test adapter.
-        result=await tick(0,-900)
+        result=await tick(0,-1000)
         self.assertEqual(result["lead_phase"],1)
         self.assertEqual(result["virtual_target_w"],{"1":900.,"2":0.,"3":0.})
         for t in range(1,80):
@@ -497,7 +500,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager.shadow.cascade.lead,2)
         self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(2,1))
         # Neither stale reports nor a real active heater complete a cycle.
-        self.assertEqual((await tick(80,-900))["virtual_target_w"]["2"],900.)
+        self.assertEqual((await tick(80,-1000))["virtual_target_w"]["2"],900.)
         await tick(81,0,heater=10)
         for t in range(82,90):
             await tick(t,0)
@@ -507,7 +510,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         await restarted.restore(self.manager)
         self.assertEqual((restarted.cascade.lead,restarted.cascade.cycles),(2,1))
         self.manager.shadow=restarted
-        self.assertEqual((await tick(90,-900))["virtual_target_w"]["2"],900.)
+        self.assertEqual((await tick(90,-1000))["virtual_target_w"]["2"],900.)
         for t in range(91,160):
             await tick(t,0)
         self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(3,2))
@@ -516,6 +519,91 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with sqlite3.connect(self.manager.db.calibration) as con:
             self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
             self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
+    async def test_shadow_reserve_live_changes_legacy_pause_and_no_false_rotations(self):
+        from adaptive_power_manager.shadow import restore_rotation
+        from adaptive_power_manager.telemetry import preflight
+        before=self.manager.live.data().copy()
+        # A v0.3.6 configuration that was enabled must NOT silently use 0 W.
+        self.entry.options={"shadow_enabled":True,"grid_entity":"sensor.grid_power",
+                            "grid_sign":"export_positive","zero_wait_s":2}
+        base=time.time()+1
+        async def tick(t,export,helper=None,unit="W",keep=False):
+            wall=base+t
+            rd=readings(wall)
+            self.manager._preflight,_=preflight(rd,95,2)
+            self.manager._status="monitoring"
+            self.hass.states["sensor.grid_power"]=types.SimpleNamespace(
+                state=str(export),attributes={"unit_of_measurement":"W"},
+                last_reported=datetime.fromtimestamp(wall,timezone.utc))
+            if not keep:
+                if helper is None:
+                    self.hass.states.pop("input_number.reserve",None)
+                else:
+                    # An intentionally old value is legitimate for a static setting.
+                    self.hass.states["input_number.reserve"]=types.SimpleNamespace(
+                        state=str(helper),attributes={"unit_of_measurement":unit},
+                        last_reported=datetime.fromtimestamp(base-86400,timezone.utc))
+            await self.manager.shadow.update(self.manager,rd,wall,float(t))
+            return self.manager.shadow.summary
+
+        r=await tick(0,1000,100)
+        self.assertEqual(self.manager.shadow.status,"waiting_for_reserve")
+        self.assertEqual(r["reason"],"reserve_helper_not_configured")
+        self.assertIsNone(r["reserve_w"])
+        self.assertEqual(sum(r["virtual_target_w"].values()),0)
+        self.entry.options["reserve_entity"]="input_number.reserve"
+        # Dark winter: don't activate or change lead below or at the reserve.
+        for t,export in enumerate((0,-500,0.2,76.8,100,0),1):
+            r=await tick(t,export,100)
+            self.assertEqual(r["usable_surplus_w"],0)
+            self.assertEqual(sum(r["virtual_target_w"].values()),0)
+            self.assertFalse(r["cycle_active"])
+            self.assertEqual(r["lead_phase"],1)
+        r=await tick(7,1000,100)
+        self.assertEqual((r["grid_export_w"],r["available_surplus_w"],r["reserve_w"],r["usable_surplus_w"]),(1000,1000,100,900))
+        self.assertEqual(r["virtual_target_w"]["1"],900)
+        r=await tick(8,1000,300)
+        self.assertEqual(r["virtual_target_w"]["1"],700)
+        self.assertEqual(r["reserve_w"],300)
+        r=await tick(9,2400,300)
+        self.assertEqual(r["virtual_target_w"],{"1":1900.,"2":200.,"3":0.})
+        r=await tick(10,2400,500)
+        self.assertEqual(r["virtual_target_w"],{"1":1900.,"2":0.,"3":0.})
+        # A transiently absent helper interrupts, not a regular zero.
+        for t,raw,unit in [(11,None,"W"),(12,"unavailable","W"),(13,-1,"W"),
+                           (14,"nan","W"),(15,100,"kW"),(16,100,None)]:
+            r=await tick(t,2400,raw,unit)
+            self.assertEqual(self.manager.shadow.status,"waiting_for_reserve")
+            self.assertFalse(r["cycle_active"])
+            self.assertIsNone(r["usable_surplus_w"])
+            self.assertEqual(sum(r["virtual_target_w"].values()),0)
+        for t in range(17,30):
+            r=await tick(t,50,100)
+        self.assertEqual(r["lead_phase"],1)
+        self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(1,0))
+        # A regular newly active cycle can end at positive raw export when
+        # reserve is raised; it still needs model zero and fresh grid reports.
+        for t in range(30,75):
+            r=await tick(t,500,100)
+        self.assertTrue(r["cycle_active"])
+        r=await tick(75,500,600)
+        self.assertEqual(sum(r["virtual_target_w"].values()),0)
+        self.assertEqual(r["lead_phase"],1)
+        for t in range(76,155):
+            r=await tick(t,500,keep=True)
+        self.assertEqual(r["lead_phase"],2)
+        self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(2,1))
+        self.assertEqual(r["usable_surplus_w"],0)
+        self.assertEqual(r["grid_export_w"],500)
+        self.assertEqual(self.manager.live.data(),before)
+        with sqlite3.connect(self.manager.db.observer) as con:
+            samples=[json.loads(d) for (d,) in con.execute(
+                "select details_json from observer_runs where event_type='shadow_cascade_sample'")]
+            self.assertTrue(any(x.get("reserve_w")==300 and x.get("usable_surplus_w")==700 for x in samples))
+            self.assertTrue(any(x.get("status")=="waiting_for_reserve" for x in samples))
+        with sqlite3.connect(self.manager.db.calibration) as con:
+            self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
+            self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
     async def test_real_state_mapping_and_observer(self):
         self.set_states();await self.manager._poll(None)
         self.assertEqual(self.manager.data["electric_fresh"],22)
@@ -628,6 +716,8 @@ class PackageTests(unittest.TestCase):
             self.assertIn("shadow_cascade",trans["entity"]["sensor"])
             self.assertIn("virtual_cascade",trans["entity"]["sensor"])
             self.assertIn("grid_sign",trans["options"]["step"]["init"]["data"])
+            self.assertIn("reserve_entity",trans["options"]["step"]["init"]["data"])
+            self.assertIn("waiting_for_reserve",trans["entity"]["sensor"]["shadow_cascade"]["state"])
             self.assertEqual(set(trans["entity"]["sensor"]["virtual_feedback"]["state"]),{"idle","running","completed","limited","no_data","failed"})
             self.assertTrue({"temperature_max_age_s","calibration_error_w"}<=set(trans["config"]["step"]["context"]["data"]))
             self.assertTrue({"check","refine"}<=set(trans["entity"]["sensor"]["calibration_stage"]["state"]))
