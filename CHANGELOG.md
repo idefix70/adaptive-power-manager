@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.6 – Rotating virtual cascade and optional grid shadow
+- Sequential per-phase watt allocation, reverse shedding, configurable activation margin and zero hold; rotate lead L1/L2/L3 only after a regular confirmed zero cycle, never on a fault or restart.
+- Four-cycle offline experiment with separate state; optional read-only signed grid W/kW source and independent assumed virtual caps in HA options. Model feedback uses synthetic power only.
+- Persist each confirmed shadow rotation in existing observer_runs and restore next lead after restart; bounded diagnostic samples, estimated model energy and status. No actual actuation or curve eligibility.
+- Observer, real calibration criteria, mapping, guard and actuator paths unchanged.
+
 ## 0.3.5 – Offline virtual three-phase power feedback
 - Pure deterministic synthetic experiment; bounded feedback with nominal inverse model and open-loop comparison, independent phase curves and changing power targets. No live parameters or telemetry used.
 - Eight scenarios include drift, voltage variation, saturation, lost/recovered communications and invalid/stale samples. Simulated all-phase zero request, separate applied output and watchdog, fresh zero confirmation and latched no-auto-restart.
