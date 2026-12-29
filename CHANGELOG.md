@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.7 – User-selected export reserve for virtual PV cascade
+- Select a Home Assistant input_number helper in W in independent shadow options. Read each tick; subtract reserve from signed grid export before allocating targets and qualifying a normal cycle end.
+- Missing/invalid helper (including legacy enabled config) pauses the shadow model without rotation; unchanged valid settings do not expire. No implicit reserve fallback.
+- Distinguish raw export, reserve, usable budget, modeled reserve erosion and additional import; record changed reserve values and rotation context in existing observer_runs.
+- Extend offline tests for winter jitter, dynamic reserve changes, fault and zero confirmation. No new database, live actuation, live guard or curve changes.
+
 ## 0.3.6 – Rotating virtual cascade and optional grid shadow
 - Sequential per-phase watt allocation, reverse shedding, configurable activation margin and zero hold; rotate lead L1/L2/L3 only after a regular confirmed zero cycle, never on a fault or restart.
 - Four-cycle offline experiment with separate state; optional read-only signed grid W/kW source and independent assumed virtual caps in HA options. Model feedback uses synthetic power only.
