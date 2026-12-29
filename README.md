@@ -2,7 +2,7 @@
 
 Native Home-Assistant-Integration zur schrittweisen Entwicklung einer intelligenten PV-Überschussregelung für drei unabhängig gemessene, modulierbare Heizlasten.
 
-**Version 0.3.2 – adaptive Mess- und Einschwingzeit bei beaufsichtigter echter Kalibrierung (experimentell).** Die Integration bleibt nach Installation oder Update ohne freigegebenes Live-Profil ausschließlich lesend. Virtuelle Tests bleiben verfügbar. Reale Messfahrten sind nur nach Eingabe fachlich geprüfter Grenzen, ausdrücklicher Bestätigung unabhängiger Schutzmaßnahmen und zwei manuellen Tastenaktionen möglich. Eine automatische PV-Leistungssteuerung ist noch nicht enthalten.
+**Version 0.3.3 – passive Driftdiagnose für alle drei Phasen; adaptive beaufsichtigte echte Kalibrierung weiterhin experimentell.** Die Integration bleibt nach Installation oder Update ohne freigegebenes Live-Profil ausschließlich lesend. Virtuelle Tests bleiben verfügbar. Reale Messfahrten sind nur nach Eingabe fachlich geprüfter Grenzen, ausdrücklicher Bestätigung unabhängiger Schutzmaßnahmen und zwei manuellen Tastenaktionen möglich. Eine automatische PV-Leistungssteuerung ist noch nicht enthalten.
 
 ## Installation über den Marketplace
 
@@ -30,6 +30,17 @@ Die native Integration benötigt kein AppDaemon und keine Report-Bridge, um ihre
 - Puffertemperaturen und Differenz als Kontext des Messpunkts; ungültige Temperaturen blockieren die elektrische Erfassung nicht. Keine zusätzliche thermische Zeitreihendatenbank. Die allgemeine Temperaturhistorie wird weiterhin von HA Recorder verwaltet, soweit die Quellen dort aufgezeichnet werden.
 - Lesende Vorprüfung (Nullzustand, Quellenfrische, beide Puffertemperaturen). Die Software kann eine unabhängige Schutzfunktion nicht ersetzen.
 - Manuell start- und abbrechbare **Simulation**, ausschließlich synthetische Daten, mit bestätigtem virtuellem AUS aller Phasen, bestätigter Stellwertrückmeldung, mindestens 15 s virtuellem Einschwingen nach Bestätigung, adaptiven 15–60 s virtuellen Messfenstern und bei Bedarf verlängerter Stabilisierungsphase und neuen Quellzeitstempeln. Beide virtuellen Temperaturwerte und alle drei virtuellen Phasen werden in jedem Simulationsschritt geprüft. Vor und nach jedem Messfenster werden alle drei virtuellen Phasen auf null gesetzt und mit zwei frischen Messvektoren verifiziert.
+
+### Passive Driftdiagnose (ab v0.3.3)
+
+Die drei Diagnose-Sensoren **Leistungsdrift L1/L2/L3** beobachten ausschließlich bereits vorhandene Telemetrie. Sie starten keine Messfahrt, ändern keinen Sollwert und beeinflussen keine Freigabe, Schutzsperre, Stabilitätsentscheidung oder Kennlinienübernahme. Ein ermittelter Trend ist kein Nachweis eines Hardwarefehlers, einer bestimmten thermischen Ursache oder einer sicheren Anlage.
+
+- Jeder Kanal wird unabhängig ausgewertet, solange SLP und ILP unverändert (Änderungsschwelle 0,01 Prozentpunkte) sind und die Rückmeldung zum Sollwert passt (max. 0,02 Prozentpunkte Abweichung).
+- Nach 15 s Beobachtungs-Einschwingzeit werden frische, unabhängig fortgeschrittene Meldungen für SLP, ILP, WP, AP, VP zusammengefasst. Maximaler Meldungsversatz 2 s, Lücke zwischen frischen Vektoren höchstens 10 s. Bei Datenlücke, ungültigen Werten, Stellwertwechsel, Rückmeldefehler oder Null-Sollwert endet das Segment; keine Interpolation über Lücken.
+- In einem rollenden, mindestens 60 s umfassenden Fenster (mindestens zehn Vektoren und mindestens drei im ersten und letzten Zeitdrittel) wird die Leistungsdifferenz der Medianwerte der beiden Zeitdrittel ermittelt. Daraus wird der Trend in W/min, einmal roh und einmal näherungsweise auf 230 V normiert, berechnet. Der bereits konfigurierte Interpolationsfehler (mindestens 1 W) dient ausschließlich als diagnostische Schwelle für die Differenz der normierten Medianwerte. Eine unauffällige Klassifizierung bedeutet **kein eindeutiger Trend**, nicht garantiert stabil. Die Normierung setzt näherungsweise einen ohmschen Zusammenhang voraus.
+- Zusätzlich: Segmentdauer, Vektoranzahl, erste und letzte Leistungsgruppen, Fensterspanne, Strom, Spannung sowie verfügbare Puffertemperaturen als Kontext. Puffertemperaturen sind kein Ersatz für SSR-Temperaturen; fehlende Temperaturmeldungen werden nicht als Null gespeichert.
+- Sensorattribute werden während eines Segments höchstens alle 15 s aktualisiert. Aktuelle Segmentdaten werden im minütlichen Heartbeat von `observer.db` gespeichert; abgeschlossene Segmente als `drift_segment_end` in `diagnostic_events` (Quelle `drift_l1`/`drift_l2`/`drift_l3`). Kein neues Datenbankschema, keine zusätzliche Datenbank, keine automatische Rückrechnung alter Messungen. Nach Neustart wird ein neues Segment begonnen. Die letzten abgeschlossenen Segmente bleiben in der Datenbank.
+- Für eine spätere Regelung sind echte, vergleichbare Messdaten je Phase und eine geklärte Eignung der Hardware erforderlich. Aktive Kompensation einer Drift ist nicht Bestandteil dieser Version. Die Schutzlogik der v0.3.2 bleibt unverändert.
 
 ### Adaptive Kalibrierung
 
