@@ -246,7 +246,7 @@ class Model:
             vals.append(self.caps[i] * d * (v/230)**2)
         return tuple(vals)
 
-    def step(self, targets, t, scenario="nominal"):
+    def step(self, targets, t, scenario="nominal", up_rate=RATE_PP_S):
         available = self.available(t,scenario)
         powers = []
         # Read the same fictional plant feedback before changing any phase.
@@ -269,7 +269,7 @@ class Model:
                     # A reduction need not wait for the upward slew limit.
                     level=clamp(min(previous,ff,desired))
                 else:
-                    level=clamp(clamp(desired,previous-RATE_PP_S,previous+RATE_PP_S))
+                    level=clamp(clamp(desired,previous-RATE_PP_S,previous+up_rate))
                 if self.strategy==FAST_RESPONSE and over_budget:
                     # Do not raise any phase while the total measured model
                     # power already exceeds its assigned budget.
