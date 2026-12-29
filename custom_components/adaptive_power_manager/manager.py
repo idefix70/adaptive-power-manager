@@ -23,8 +23,10 @@ from .live_controller import LiveController
 from .measurement import MeasurementTiming
 from .history_analysis import EVENTS as DRIFT_EVENTS, historical_analysis, virtual_analysis
 from .virtual_feedback import virtual_feedback_test
+from .cascade import virtual_cascade_test, ShadowConfig
+from .shadow import ShadowCascade
 
-EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test"}
+EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test", "cascade": "virtual_cascade_test"}
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -77,6 +79,7 @@ class Manager(DataUpdateCoordinator):
         self._analysis_running=False
         self._analysis={kind:{"status":"idle","summary":None,"error":None} for kind in EVENTS}
         self.live=LiveController(self,fingerprint)
+        self.shadow=ShadowCascade()
 
     async def _db(self,func,*args):
         async with self._db_lock:
@@ -84,6 +87,7 @@ class Manager(DataUpdateCoordinator):
 
     async def start(self):
         await self._db(self.db.initialize)
+        await self.shadow.restore(self)
         await self._db(self.db.observer_event,time.time(),"startup",{"version":VERSION,
             "source_count":len(self.mapping),"live_calibration_supported":LIVE_CALIBRATION_SUPPORTED,
             "electric_max_age_s":ELECTRIC_MAX_AGE,"temperature_max_age_s":self.temperature_max_age,
@@ -119,6 +123,7 @@ class Manager(DataUpdateCoordinator):
                                         else "idle" if self._sim_status=="idle" else "incomplete"),
             calibration_error_w=self.calibration_error_w,temperature_max_age_s=self.temperature_max_age,
             drift_analysis=self._analysis.copy(),
+            shadow_cascade=self.shadow.status,shadow_details=self.shadow.summary,
             **self.live.data()))
 
     async def _flush_pending(self):
@@ -168,6 +173,7 @@ class Manager(DataUpdateCoordinator):
                 if self._status!="database_error":
                     _LOGGER.exception("Observer database write failed; recording paused until retry succeeds")
                 self._status="database_error"
+            await self.shadow.update(self,readings,wall,mono)
             self._publish()
 
     async def run_drift_analysis(self,kind):
@@ -184,8 +190,11 @@ class Manager(DataUpdateCoordinator):
                     historical_analysis,self.db.calibration,self.db.observer)
             elif kind=="simulation":
                 report=await self.hass.async_add_executor_job(virtual_analysis)
-            else:
+            elif kind=="feedback":
                 report=await self.hass.async_add_executor_job(virtual_feedback_test)
+            else:
+                config=ShadowConfig.from_options(getattr(self.entry,"options",{}))
+                report=await self.hass.async_add_executor_job(virtual_cascade_test,config.zero_wait_s,config.hysteresis_w)
             if self._closing:
                 return False
             ts=time.time()
