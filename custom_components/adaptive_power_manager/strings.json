@@ -409,6 +409,17 @@
           "no_data": "No usable historical records",
           "failed": "Historical search failed"
         }
+      },
+      "optimization": {
+        "name": "PV cascade – strategy comparison",
+        "state": {
+          "idle": "Ready",
+          "running": "Comparing control parameters",
+          "completed": "Strategy comparison complete",
+          "limited": "Strategy comparison – limited evidence",
+          "no_data": "No usable data",
+          "failed": "Strategy comparison failed"
+        }
       }
     },
     "button": {
@@ -453,6 +464,9 @@
       },
       "grid_search_start": {
         "name": "Search PV history and simulate"
+      },
+      "optimization_start": {
+        "name": "Optimize control parameters virtually"
       }
     }
   },
