@@ -362,6 +362,30 @@
           "no_data": "Keine auswertbaren Daten",
           "failed": "Simulation fehlgeschlagen"
         }
+      },
+      "virtual_cascade": {
+        "name": "Kaskadenregelung – Simulation",
+        "state": {
+          "idle": "Inaktiv",
+          "running": "Simulation läuft",
+          "completed": "Simulation abgeschlossen",
+          "limited": "Begrenzte Auswertung",
+          "no_data": "Keine auswertbaren Daten",
+          "failed": "Simulation fehlgeschlagen"
+        }
+      },
+      "shadow_cascade": {
+        "name": "PV-Kaskadenregelung – Schattenbetrieb",
+        "state": {
+          "disabled": "Deaktiviert",
+          "waiting_for_data": "Warte auf gültige Netzleistung",
+          "blocked": "Pausiert – reale Anlage oder Messdaten",
+          "active": "Virtuell aktiv",
+          "zero_wait": "Warte auf bestätigten Nullzustand",
+          "idle": "Kein Überschuss",
+          "storage_error": "Speicherfehler – pausiert",
+          "config_error": "Konfiguration ungültig"
+        }
       }
     },
     "button": {
@@ -397,7 +421,32 @@
       },
       "virtual_feedback_start": {
         "name": "Virtuelle Leistungsregelung testen (alle Phasen)"
+      },
+      "virtual_cascade_start": {
+        "name": "Rotierende Kaskade simulieren (alle Phasen)"
       }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Virtuelle PV-Kaskadenregelung",
+        "description": "Ausschließlich virtuelle Berechnung. Die Maximalleistungen sind Modellannahmen und keine geprüften Hardwaregrenzen. Vorzeichen der Netzeinspeisung anhand des Sensors prüfen. Keine Änderung der Live-Konfiguration.",
+        "data": {
+          "shadow_enabled": "PV-Schattenbetrieb aktivieren (nur lesend)",
+          "grid_sign": "Vorzeichen der Netzeinspeisung",
+          "zero_wait_s": "Wartezeit bei bestätigtem Nullzustand (s)",
+          "cascade_hysteresis_w": "Zuschaltreserve für weitere Heizstäbe (W)",
+          "grid_entity": "Netzleistung am Netzanschlusspunkt (W oder kW, optional)",
+          "virtual_cap_w1": "Angenommene virtuelle Maximalleistung L1 (W)",
+          "virtual_cap_w2": "Angenommene virtuelle Maximalleistung L2 (W)",
+          "virtual_cap_w3": "Angenommene virtuelle Maximalleistung L3 (W)"
+        }
+      }
+    },
+    "error": {
+      "invalid_shadow_options": "Zum Aktivieren bitte Netzsensor und Vorzeichen auswählen und gültige Werte eingeben.",
+      "invalid_grid_source": "Netzsensor fehlt oder ist bereits einer Heizstabmessung zugeordnet."
     }
   }
 }
