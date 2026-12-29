@@ -14,7 +14,7 @@ if PACKAGE not in sys.modules:
 
 from adaptive_power_manager.cascade import (
     Cascade, ShadowConfig, DEFAULT_CAPS, ZERO, Model, grid_export, virtual_cascade_test,
-    ROTATION_EVENT
+    ROTATION_EVENT, reserve_w, usable_surplus, power_components
 )
 from adaptive_power_manager.database import Database
 from adaptive_power_manager.shadow import restore_rotation
@@ -80,11 +80,36 @@ class CascadeTests(unittest.TestCase):
         self.assertFalse(cfg.enabled)
         self.assertEqual(cfg.caps,DEFAULT_CAPS)
         self.assertEqual(cfg.zero_wait_s,15)
+        self.assertEqual(cfg.reserve_entity,"")
+        self.assertEqual(ShadowConfig.from_options({"shadow_enabled":True,"grid_entity":"sensor.grid",
+            "grid_sign":"export_positive","reserve_entity":"input_number.test"}).reserve_entity,"input_number.test")
         for options in ({"shadow_enabled":True},{"virtual_cap_w1":float("nan")},
                         {"zero_wait_s":-1},{"grid_entity":"number.bad"},
-                        {"cascade_hysteresis_w":float("inf")},{"grid_sign":"wrong"}):
+                        {"cascade_hysteresis_w":float("inf")},{"grid_sign":"wrong"},
+                        {"reserve_entity":"number.bad"},{"reserve_entity":"input_number."}):
             with self.assertRaises(ValueError):
                 ShadowConfig.from_options(options)
+
+    def test_reserve_validation_and_budget(self):
+        self.assertEqual(reserve_w("100","W"),100.)
+        self.assertEqual(reserve_w("0","W"),0.)
+        for raw,unit in [(None,"W"),("unavailable","W"),("nan","W"),("inf","W"),
+                         ("-1","W"),("10","kWh"),("10",None),(True,"W")]:
+            self.assertIsNone(reserve_w(raw,unit))
+        for export,reserve,expected in [(100,100,0),(-100,100,0),(76.8,100,0),
+                                        (1100,100,1000),(1100,0,1100),(1100,1200,0)]:
+            self.assertEqual(usable_surplus(export,reserve),expected)
+        for export,reserve in [(None,100),(100,None),(100,-1),(100,float("nan"))]:
+            self.assertIsNone(usable_surplus(export,reserve))
+
+    def test_reserve_power_accounting_distinguishes_erosion_from_import(self):
+        p=power_components(1000,100,950)
+        self.assertEqual((p["usable_surplus_w"],p["modeled_capture_w"],p["modeled_usable_capture_w"],
+                         p["modeled_reserve_consumption_w"],p["modeled_extra_import_w"]),(900,950,900,50,0))
+        p=power_components(1000,100,1100)
+        self.assertEqual((p["modeled_reserve_consumption_w"],p["modeled_extra_import_w"]),(100,100))
+        p=power_components(-200,100,20)
+        self.assertEqual((p["modeled_capture_w"],p["modeled_extra_import_w"]),(0,20))
 
     def test_model_virtual_bounds_and_zero(self):
         model=Model((1100.,1500.,1800.))
@@ -105,6 +130,7 @@ class CascadeTests(unittest.TestCase):
             self.assertEqual(r["summary"]["start_sequence"],[1,2,3,1])
             self.assertTrue(all(r["summary"]["checks"].values()))
             for tick in r["trace"]:
+                self.assertEqual(tick["surplus_w"],usable_surplus(tick["grid_export_w"],tick["reserve_w"]))
                 self.assertLessEqual(sum(tick["target_w"]),tick["surplus_w"]+1e-6)
                 non_full=[x for x in tick["order"] if 0<tick["target_w"][x-1]<tick["model_cap_w"][x-1]-1e-6]
                 self.assertLessEqual(len(non_full),1)
