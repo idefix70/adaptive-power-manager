@@ -7,7 +7,8 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 from .live_config import LiveProfile, CONFIRMATIONS, LIMIT_KEYS
-from .cascade import ShadowConfig, DEFAULT_CAPS, DEFAULT_ZERO_WAIT_S, DEFAULT_HYSTERESIS_W
+from .cascade import ShadowConfig, DEFAULT_CAPS, DEFAULT_ZERO_WAIT_S, DEFAULT_HYSTERESIS_W, MAX_GRID_AGE_S
+from .grid_history import ReplayOptions, MAX_HOURS, MAX_OFFSET_HOURS, MAX_HOLD_S
 from .const import (DOMAIN, NAME, PHASES, REQUIRED_PHASE, OPTIONAL_PHASE, DEFAULT_TEMP_LIMIT,
                     DEFAULT_TEMP_MARGIN, DEFAULT_TEMPERATURE_MAX_AGE, MIN_TEMPERATURE_MAX_AGE,
                     MAX_TEMPERATURE_MAX_AGE, DEFAULT_CALIBRATION_ERROR_W,
@@ -176,6 +177,7 @@ class ShadowOptionsFlow(config_entries.OptionsFlow):
         if user_input is not None:
             try:
                 profile=ShadowConfig.from_options(user_input)
+                ReplayOptions.from_options(user_input)
                 if profile.grid_entity and (profile.grid_entity in self.config_entry.data["entities"].values()
                         or self.hass.states.get(profile.grid_entity) is None):
                     errors["grid_entity"]="invalid_grid_source"
@@ -201,6 +203,13 @@ class ShadowOptionsFlow(config_entries.OptionsFlow):
             vol.Required("cascade_hysteresis_w",default=supplied.get("cascade_hysteresis_w",DEFAULT_HYSTERESIS_W)):
                 vol.All(vol.Coerce(float),vol.Range(min=0,max=500)),
         }
+        for key,default,lo,hi in (
+            ("history_hours",24,1,MAX_HOURS),
+            ("history_offset_hours",0,0,MAX_OFFSET_HOURS),
+            ("history_hold_s",MAX_GRID_AGE_S,1,MAX_HOLD_S),
+        ):
+            schema[vol.Required(key,default=supplied.get(key,default))]=vol.All(
+                vol.Coerce(int),vol.Range(min=lo,max=hi))
         entity=supplied.get("grid_entity")
         schema[vol.Optional("grid_entity",default=entity) if entity else vol.Optional("grid_entity")]=(
             selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")))
