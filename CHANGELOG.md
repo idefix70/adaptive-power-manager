@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.8 – Heat-qualified virtual rotation and faster virtual reduction
+- Require modeled power above the existing per-phase 1 W zero tolerance with an active output before rotating on a normal confirmed zero cycle. Count no-heat cycles separately; preserve historical persisted rotations. Interruptions discard qualification.
+- Compare the original symmetric rate limit against fast downward adjustment with unchanged fictional plant dynamics, matched input and heat qualification. Block command increases while modeled total power exceeds assigned budget.
+- Compare abrupt, gradual, fluctuating and delayed grid reports; record modeled extra import, reserve erosion, captured energy, peak and duration. Extra import remains possible; faster reduction can reduce useful capture.
+- Read-only shadow diagnostics and offline reports only; no new configuration, database schema, real control or calibration/guard changes.
+
 ## 0.3.7 – User-selected export reserve for virtual PV cascade
 - Select a Home Assistant input_number helper in W in independent shadow options. Read each tick; subtract reserve from signed grid export before allocating targets and qualifying a normal cycle end.
 - Missing/invalid helper (including legacy enabled config) pauses the shadow model without rotation; unchanged valid settings do not expire. No implicit reserve fallback.
