@@ -14,7 +14,8 @@ if PACKAGE not in sys.modules:
 
 from adaptive_power_manager.cascade import (
     Cascade, ShadowConfig, DEFAULT_CAPS, ZERO, Model, grid_export, virtual_cascade_test,
-    ROTATION_EVENT, reserve_w, usable_surplus, power_components
+    ROTATION_EVENT, reserve_w, usable_surplus, power_components,
+    response_comparison, BASELINE_RESPONSE, FAST_RESPONSE
 )
 from adaptive_power_manager.database import Database
 from adaptive_power_manager.shadow import restore_rotation
@@ -48,6 +49,7 @@ class CascadeTests(unittest.TestCase):
             t=i*30
             self.assertEqual(c.lead,i%3+1)
             c.step(500,DEFAULT_CAPS,t,False,wait=5)
+            c.record_power((100.,100.,100.),(30.,30.,30.))
             self.assertEqual(c.step(0,DEFAULT_CAPS,t+1,False,wait=5),(ZERO,False))
             self.assertFalse(c.step(0,DEFAULT_CAPS,t+10,True,wait=5)[1])
             self.assertFalse(c.step(0,DEFAULT_CAPS,t+10,True,wait=5)[1]) # duplicate
@@ -59,6 +61,8 @@ class CascadeTests(unittest.TestCase):
     def test_short_zero_gap_fault_and_restart_do_not_rotate(self):
         c=Cascade(3)
         c.step(600,DEFAULT_CAPS,1,False,wait=5)
+        c.record_power((100.,0.,0.),(30.,0.,0.))
+        self.assertTrue(c.cycle_heated)
         c.step(0,DEFAULT_CAPS,2,True,wait=5)
         c.step(1,DEFAULT_CAPS,3,True,wait=5)
         self.assertFalse(c.step(0,DEFAULT_CAPS,10,True,wait=5)[1])
@@ -66,6 +70,56 @@ class CascadeTests(unittest.TestCase):
         self.assertFalse(c.step(0,DEFAULT_CAPS,50,True,wait=5)[1])
         self.assertFalse(Cascade(c.lead,c.cycles).step(0,DEFAULT_CAPS,100,True,wait=0)[1])
         self.assertEqual(c.lead,3)
+
+    def test_tiny_cycles_do_not_rotate_or_inherit_heat(self):
+        c=Cascade()
+        for i,budget in enumerate((3.9,6.8,6.8)):
+            t=i*10
+            c.step(budget,DEFAULT_CAPS,t,True,wait=2)
+            c.record_power((1.,0.,0.),(4.,0.,0.))
+            c.record_power((10.,0.,0.),ZERO)  # residual tail, no command
+            c.record_power((float("nan"),None,0.),(4.,4.,0.))
+            self.assertFalse(c.cycle_heated)
+            c.step(0,DEFAULT_CAPS,t+1,True,wait=2)
+            self.assertFalse(c.step(0,DEFAULT_CAPS,t+3,True,wait=2)[1])
+            self.assertFalse(c.active)
+        self.assertEqual((c.lead,c.cycles,c.ignored_no_heat_cycles),(1,0,3))
+        self.assertEqual(c.last_cycle_result,"no_heat_ignored")
+        c.record_power((500.,0.,0.),(50.,0.,0.)) # no active cycle
+        c.step(500,DEFAULT_CAPS,31,False,wait=0)
+        self.assertFalse(c.cycle_heated)
+        c.record_power((1.01,0.,0.),(5.,0.,0.))
+        self.assertTrue(c.cycle_heated)
+        c.interrupt()
+        c.step(500,DEFAULT_CAPS,32,False,wait=0)
+        self.assertFalse(c.cycle_heated)
+        c.record_power((2.,0.,0.),(5.,0.,0.))
+        self.assertTrue(c.step(0,DEFAULT_CAPS,33,True,wait=0)[1])
+        self.assertEqual((c.lead,c.cycles),(2,1))
+        self.assertEqual(c.last_completed_peak_w,2.)
+
+    def test_response_comparison_same_plant_and_grid(self):
+        report=response_comparison()
+        self.assertEqual(set(report["summary"]),{"abrupt","gradual","flicker","abrupt_delayed"})
+        for name,result in report["summary"].items():
+            baseline,fast=result["baseline"],result["fast_reduction"]
+            for key in ("export_wh","usable_surplus_wh","duration_s"):
+                self.assertEqual(baseline[key],fast[key])
+            self.assertGreater(baseline["modeled_extra_import_wh"],fast["modeled_extra_import_wh"])
+            self.assertGreater(fast["modeled_extra_import_wh"],0.)
+            for trace in report["trace"][name].values():
+                for tick in trace:
+                    self.assertLessEqual(sum(tick["virtual_target_w"]),tick["usable_reported_w"]+1e-6)
+                    self.assertTrue(all(0<=v<=100 for v in tick["modeled_output_pct"]))
+        self.assertGreater(report["summary"]["abrupt_delayed"]["fast_reduction"]["modeled_extra_import_wh"],
+                           report["summary"]["abrupt"]["fast_reduction"]["modeled_extra_import_wh"])
+        self.assertLess(report["summary"]["flicker"]["modeled_usable_capture_change_wh"],0.)
+        old,new=Model(strategy=BASELINE_RESPONSE),Model(strategy=FAST_RESPONSE)
+        for t in range(50):
+            self.assertEqual(old.step((800.,0.,0.),t),new.step((800.,0.,0.),t))
+        for t in range(50,80):
+            self.assertEqual(old.step(ZERO,t),new.step(ZERO,t))
+        json.dumps(report,allow_nan=False)
 
     def test_invalid_and_stale_grid_not_zero(self):
         for raw,unit,stamp in [("unavailable","W",100),("nan","W",100),(3,"kWh",100),(1,"W",50),
