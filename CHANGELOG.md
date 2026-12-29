@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.3 – Passive power-drift diagnostics
+- Independent read-only diagnostics for all three phases during constant command/feedback; fresh coherent vectors, bounded rolling 60-second windows, raw and approximately voltage-normalized trends, no actuator or calibration coupling.
+- Diagnostic threshold uses the configured interpolation tolerance; no hardware-specific power ranges or inferred thermal state. Invalid or interrupted telemetry ends a segment.
+- Three translated diagnostic sensors, heartbeat summaries and completed-segment events in the existing observer database; no schema migration or historical backfill.
+- Live calibration, stability checks, actuator paths, persistent interlock and safety limits unchanged. No automatic compensation or PV control.
+
 ## 0.3.2 – Bounded adaptive settling and failure diagnostics
 - Keep the 15-second minimum settling and original short-window rules. If the first full window is unstable, require a complete stable rolling 60-second window instead of immediately rejecting the point. No shortened late windows, no relaxed stability thresholds.
 - Maximum 180 seconds from the original point command to initiation of the software zero procedure; existing per-run timeout, continuous guards, zero confirmation and persistent interlock unchanged. No automatic retry.
