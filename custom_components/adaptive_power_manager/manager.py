@@ -26,10 +26,11 @@ from .virtual_feedback import virtual_feedback_test
 from .cascade import virtual_cascade_test, ShadowConfig, reserve_w
 from .grid_history import (EVENT as GRID_HISTORY_EVENT, ReplayOptions, HistoryError,
                            MAX_RESERVE_W, recorder_records, replay)
+from .grid_search import EVENT as GRID_SEARCH_EVENT, search_history
 from .shadow import ShadowCascade
 
 EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test", "cascade": "virtual_cascade_test",
-          "grid_history":GRID_HISTORY_EVENT}
+          "grid_history":GRID_HISTORY_EVENT,"grid_search":GRID_SEARCH_EVENT}
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -80,6 +81,7 @@ class Manager(DataUpdateCoordinator):
         self._temperature_status={"bottom":"waiting_for_report","top":"waiting_for_report"}
         self._sim_run_id=None
         self._analysis_running=False
+        self._grid_search_task=None
         self._analysis={kind:{"status":"idle","summary":None,"error":None} for kind in EVENTS}
         self.live=LiveController(self,fingerprint)
         self.shadow=ShadowCascade()
@@ -179,6 +181,15 @@ class Manager(DataUpdateCoordinator):
             await self.shadow.update(self,readings,wall,mono)
             self._publish()
 
+    def start_grid_search(self):
+        if (self._closing or self._analysis_running or self.live.busy
+                or self._sim_task is not None and not self._sim_task.done()
+                or self._grid_search_task is not None and not self._grid_search_task.done()):
+            return False
+        self._grid_search_task=self.hass.async_create_task(
+            self.run_drift_analysis("grid_search"),name=f"{DOMAIN} historical grid search")
+        return True
+
     async def run_drift_analysis(self,kind):
         # Independent offline diagnostics; do not arm or call real calibration.
         if (kind not in EVENTS or self._closing or self._analysis_running
@@ -195,14 +206,15 @@ class Manager(DataUpdateCoordinator):
                 report=await self.hass.async_add_executor_job(virtual_analysis)
             elif kind=="feedback":
                 report=await self.hass.async_add_executor_job(virtual_feedback_test)
-            elif kind=="grid_history":
+            elif kind in ("grid_history","grid_search"):
                 options=dict(getattr(self.entry,"options",{}))
                 try:
                     config=ShadowConfig.from_options(options)
                     replay_opts=ReplayOptions.from_options(options)
                 except (ValueError,TypeError) as exc:
                     raise HistoryError("history_options_invalid") from exc
-                if (not config.grid_entity or config.grid_entity in self.mapping.values()
+                if (not config.grid_entity or any(e and e in self.mapping.values()
+                        for e in (config.grid_entity,config.import_entity))
                         or config.sign not in ("export_positive","export_negative")):
                     raise HistoryError("history_grid_not_configured")
                 helper=self.hass.states.get(config.reserve_entity) if config.reserve_entity else None
@@ -212,11 +224,21 @@ class Manager(DataUpdateCoordinator):
                     raise HistoryError("history_reserve_invalid")
                 # Always start all comparisons at L1. Independent of and never
                 # assigned to the persisted real-time shadow rotation.
-                start,end=replay_opts.window(time.time())
-                rows=await recorder_records(self.hass,config.grid_entity,start,end,lambda:self._closing)
-                if self._closing:
-                    return False
-                report=await self.hass.async_add_executor_job(replay,rows,start,end,config,reserve,replay_opts)
+                if kind=="grid_search":
+                    def progress(done,total):
+                        self._analysis[kind]["progress"]={"windows_scanned":done,"windows_total":total}
+                        if not self._closing:
+                            self._publish()
+                    report=await search_history(self.hass,config,replay_opts,reserve,time.time(),
+                                                lambda:self._closing or self.live.busy,progress)
+                else:
+                    start,end=replay_opts.window(time.time())
+                    rows=await recorder_records(self.hass,config.grid_entity,start,end,lambda:self._closing)
+                    imports=(await recorder_records(self.hass,config.import_entity,start,end,lambda:self._closing)
+                             if config.import_entity else None)
+                    if self._closing:
+                        return False
+                    report=await self.hass.async_add_executor_job(replay,rows,start,end,config,reserve,replay_opts,1,imports)
             else:
                 config=ShadowConfig.from_options(getattr(self.entry,"options",{}))
                 report=await self.hass.async_add_executor_job(virtual_cascade_test,config.zero_wait_s,config.hysteresis_w)
@@ -234,11 +256,11 @@ class Manager(DataUpdateCoordinator):
                 _LOGGER.warning("Historical grid diagnostic unavailable: %s",exc)
                 try:
                     ts=time.time()
-                    await self._db(self.db.observer_event,ts,GRID_HISTORY_EVENT,
-                        {"schema":1,"status":"failed","mode":"historical_grid_replay",
+                    await self._db(self.db.observer_event,ts,EVENTS[kind],
+                        {"schema":1,"status":"failed","mode":"historical_grid_search" if kind=="grid_search" else "historical_grid_replay",
                          "eligible_for_live_control":False,"eligible_for_live_curve":False,
                          "diagnostic_only":True,"error":str(exc),"summary":None})
-                    self._analysis[kind].update(created_ts=ts,event_type=GRID_HISTORY_EVENT)
+                    self._analysis[kind].update(created_ts=ts,event_type=EVENTS[kind])
                 except Exception:
                     _LOGGER.exception("Cannot store historical grid diagnostic failure")
             return False
@@ -383,6 +405,12 @@ class Manager(DataUpdateCoordinator):
             self._unsub=None
         self._stop_sim=True
         await self.live.stop()
+        if self._grid_search_task and not self._grid_search_task.done():
+            self._grid_search_task.cancel()
+            try:
+                await self._grid_search_task
+            except asyncio.CancelledError:
+                pass
         if self._sim_task and not self._sim_task.done():
             await self._sim_task
         async with self._poll_lock:
