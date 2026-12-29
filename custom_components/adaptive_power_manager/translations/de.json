@@ -384,7 +384,8 @@
           "zero_wait": "Warte auf bestätigten Nullzustand",
           "idle": "Kein Überschuss",
           "storage_error": "Speicherfehler – pausiert",
-          "config_error": "Konfiguration ungültig"
+          "config_error": "Konfiguration ungültig",
+          "waiting_for_reserve": "Warte auf gültigen Überschussreserve-Helfer"
         }
       }
     },
@@ -431,7 +432,7 @@
     "step": {
       "init": {
         "title": "Virtuelle PV-Kaskadenregelung",
-        "description": "Ausschließlich virtuelle Berechnung. Die Maximalleistungen sind Modellannahmen und keine geprüften Hardwaregrenzen. Vorzeichen der Netzeinspeisung anhand des Sensors prüfen. Keine Änderung der Live-Konfiguration.",
+        "description": "Ausschließlich virtuelle Berechnung. Die Maximalleistungen sind Modellannahmen und keine geprüften Hardwaregrenzen. Vorzeichen der Netzeinspeisung anhand des Sensors prüfen. Keine Änderung der Live-Konfiguration. Für den Schattenbetrieb ist ein Zahlen-Helfer (input_number) mit Einheit W erforderlich. Seine Reserve wird bei jeder Berechnung abgezogen.",
         "data": {
           "shadow_enabled": "PV-Schattenbetrieb aktivieren (nur lesend)",
           "grid_sign": "Vorzeichen der Netzeinspeisung",
@@ -440,13 +441,16 @@
           "grid_entity": "Netzleistung am Netzanschlusspunkt (W oder kW, optional)",
           "virtual_cap_w1": "Angenommene virtuelle Maximalleistung L1 (W)",
           "virtual_cap_w2": "Angenommene virtuelle Maximalleistung L2 (W)",
-          "virtual_cap_w3": "Angenommene virtuelle Maximalleistung L3 (W)"
+          "virtual_cap_w3": "Angenommene virtuelle Maximalleistung L3 (W)",
+          "reserve_entity": "Überschussreserve (Zahlen-Helfer in W)"
         }
       }
     },
     "error": {
       "invalid_shadow_options": "Zum Aktivieren bitte Netzsensor und Vorzeichen auswählen und gültige Werte eingeben.",
-      "invalid_grid_source": "Netzsensor fehlt oder ist bereits einer Heizstabmessung zugeordnet."
+      "invalid_grid_source": "Netzsensor fehlt oder ist bereits einer Heizstabmessung zugeordnet.",
+      "reserve_required": "Bitte einen Zahlen-Helfer für die Überschussreserve auswählen.",
+      "reserve_missing": "Der ausgewählte Zahlen-Helfer existiert nicht."
     }
   }
 }
