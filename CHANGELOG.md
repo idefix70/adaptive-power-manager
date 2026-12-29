@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.5 – Offline virtual three-phase power feedback
+- Pure deterministic synthetic experiment; bounded feedback with nominal inverse model and open-loop comparison, independent phase curves and changing power targets. No live parameters or telemetry used.
+- Eight scenarios include drift, voltage variation, saturation, lost/recovered communications and invalid/stale samples. Simulated all-phase zero request, separate applied output and watchdog, fresh zero confirmation and latched no-auto-restart.
+- New translated simulation button and diagnostic sensor; full comparison metrics and downsampled traces in existing observer_runs (virtual_feedback_test). No DB schema change or live curve/control eligibility.
+- Real calibration, guards, MCU/device IO and safety profile untouched.
+
 ## 0.3.4 – Offline time-dependent curve analysis and drift simulation
 - Analyze historical raw live acquisitions including failed points, older accepted windows and separately identified observer segments outside live runs. Preserve phase, target, time origin, sample coverage, voltage-normalized and raw trends, and historical source; no extrapolation or cross-source fusion.
 - Compare first/last observed full windows descriptively using unchanged stability criteria. Synthetic three-phase example with distinct drift profiles, 0–100% grid and two prior-load cases; isolated from real telemetry and actuation.
