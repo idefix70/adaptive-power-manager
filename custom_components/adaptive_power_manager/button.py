@@ -24,6 +24,8 @@ class APMButton(APMEntity,ButtonEntity):
             await self.coordinator.run_drift_analysis("feedback")
         elif self._key=="virtual_cascade_start":
             await self.coordinator.run_drift_analysis("cascade")
+        elif self._key=="grid_history_start":
+            await self.coordinator.run_drift_analysis("grid_history")
         elif self._key=="live_arm":
             self.coordinator.live.arm()
         elif self._key=="live_start":
@@ -34,4 +36,4 @@ class APMButton(APMEntity,ButtonEntity):
             self.coordinator.live.recover()
 
 async def async_setup_entry(hass,entry,async_add_entities):
-    async_add_entities([APMButton(entry.runtime_data,key) for key in ("simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","live_arm","live_start","live_abort","live_recover")])
+    async_add_entities([APMButton(entry.runtime_data,key) for key in ("simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","live_arm","live_start","live_abort","live_recover")])
