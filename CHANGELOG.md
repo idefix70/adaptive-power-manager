@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.9 – Read-only historical PV cascade replay
+- On-demand Recorder state-history replay for the configured signed grid W/kW sensor, selectable 1–24 h window, end offset, and explicitly bounded historical state hold. Read recorded units, exclude invalid/unrecorded gaps and do not infer fresh reports from unchanged values. Document coverage and model interruptions.
+- Matched fictional plant comparisons across symmetric/fast downward strategy, additional sampled reporting delay, and different frozen hypothetical reserves. Evaluate only common covered reference seconds; no simulated energy attributed to gaps.
+- New translated button, diagnostic status and independently configurable replay options. Report (including bounded traces and failure codes) in existing observer_runs, event historical_grid_replay. No new schema, live control, real calibration/guard or persisted shadow-rotation changes.
+- Recorded net exchange can already include heaters and other loads. No reconstruction of original PV production, physical curve, real response time or validated live readiness.
+
 ## 0.3.8 – Heat-qualified virtual rotation and faster virtual reduction
 - Require modeled power above the existing per-phase 1 W zero tolerance with an active output before rotating on a normal confirmed zero cycle. Count no-heat cycles separately; preserve historical persisted rotations. Interruptions discard qualification.
 - Compare the original symmetric rate limit against fast downward adjustment with unchanged fictional plant dynamics, matched input and heat qualification. Block command increases while modeled total power exceeds assigned budget.
