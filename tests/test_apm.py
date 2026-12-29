@@ -438,6 +438,24 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         for k,r in readings(time.time(),updates).items():
             self.hass.states[self.mapping[k]]=types.SimpleNamespace(state=str(r.value),attributes={"unit_of_measurement":r.unit},
                 last_reported=datetime.fromtimestamp(r.reported,timezone.utc))
+    async def test_offline_analysis_does_not_change_live_guard_or_curves(self):
+        # FakeHA rejects every actuator call. Both offline buttons are allowed
+        # while live calibration is locked without arming/unlocking anything.
+        before=self.manager.live.data().copy()
+        self.assertTrue(await self.manager.run_drift_analysis("history"))
+        self.assertEqual(self.manager.data["drift_analysis"]["history"]["status"],"no_data")
+        self.assertTrue(await self.manager.run_drift_analysis("simulation"))
+        self.assertEqual(self.manager.data["drift_analysis"]["simulation"]["status"],"completed")
+        self.assertEqual(self.manager.live.data(),before)
+        with sqlite3.connect(self.manager.db.calibration) as con:
+            self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
+            self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
+        with sqlite3.connect(self.manager.db.observer) as con:
+            reports={k:json.loads(v) for k,v in con.execute(
+                "select event_type,details_json from observer_runs where event_type in "
+                "('historical_drift_analysis','virtual_drift_analysis')")}
+            self.assertEqual(reports["historical_drift_analysis"]["status"],"no_data")
+            self.assertFalse(reports["virtual_drift_analysis"]["eligible_for_live_curve"])
     async def test_real_state_mapping_and_observer(self):
         self.set_states();await self.manager._poll(None)
         self.assertEqual(self.manager.data["electric_fresh"],22)
@@ -546,7 +564,7 @@ class PackageTests(unittest.TestCase):
         for lang in ("de","en"):
             trans=json.loads((root/"translations"/f"{lang}.json").read_text())
             self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure","live_setup"})
-            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","live_arm","live_start","live_abort","live_recover"})
+            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","live_arm","live_start","live_abort","live_recover"})
             self.assertTrue({"temperature_max_age_s","calibration_error_w"}<=set(trans["config"]["step"]["context"]["data"]))
             self.assertTrue({"check","refine"}<=set(trans["entity"]["sensor"]["calibration_stage"]["state"]))
             self.assertEqual(set(trans["entity"]["sensor"]["calibration_quality_status"]["state"]),{"idle","incomplete","checked","limited"})
