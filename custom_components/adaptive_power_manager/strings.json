@@ -387,6 +387,17 @@
           "config_error": "Invalid settings",
           "waiting_for_reserve": "Waiting for valid export reserve helper"
         }
+      },
+      "grid_history": {
+        "name": "PV cascade – historical replay",
+        "state": {
+          "idle": "Ready",
+          "running": "Replaying historical grid data",
+          "completed": "Historical replay completed",
+          "limited": "Historical replay – limited coverage or surplus",
+          "no_data": "No usable historical records",
+          "failed": "Historical replay failed"
+        }
       }
     },
     "button": {
@@ -425,6 +436,9 @@
       },
       "virtual_cascade_start": {
         "name": "Simulate rotating cascade (all phases)"
+      },
+      "grid_history_start": {
+        "name": "Replay historical PV cascade"
       }
     }
   },
@@ -442,7 +456,15 @@
           "virtual_cap_w1": "Assumed virtual maximum power L1 (W)",
           "virtual_cap_w2": "Assumed virtual maximum power L2 (W)",
           "virtual_cap_w3": "Assumed virtual maximum power L3 (W)",
-          "reserve_entity": "Export reserve (number helper in W)"
+          "reserve_entity": "Export reserve (number helper in W)",
+          "history_hours": "PV history: duration (hours)",
+          "history_offset_hours": "PV history: end offset (hours)",
+          "history_hold_s": "PV history: maximum assumed state hold (s)"
+        },
+        "data_description": {
+          "history_hours": "1–24 hours; reads only the selected grid sensor's retained Recorder history.",
+          "history_offset_hours": "0 = approximately now (60 s commit margin); 24 = one day ago. Older periods require retained history.",
+          "history_hold_s": "Offline assumption only (1–60 s), not live report deadline. Larger gaps are excluded; Recorder state changes do not prove fresh reports."
         }
       }
     },
