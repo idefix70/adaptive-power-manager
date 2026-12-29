@@ -23,10 +23,13 @@ from .live_controller import LiveController
 from .measurement import MeasurementTiming
 from .history_analysis import EVENTS as DRIFT_EVENTS, historical_analysis, virtual_analysis
 from .virtual_feedback import virtual_feedback_test
-from .cascade import virtual_cascade_test, ShadowConfig
+from .cascade import virtual_cascade_test, ShadowConfig, reserve_w
+from .grid_history import (EVENT as GRID_HISTORY_EVENT, ReplayOptions, HistoryError,
+                           MAX_RESERVE_W, recorder_records, replay)
 from .shadow import ShadowCascade
 
-EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test", "cascade": "virtual_cascade_test"}
+EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test", "cascade": "virtual_cascade_test",
+          "grid_history":GRID_HISTORY_EVENT}
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -192,6 +195,28 @@ class Manager(DataUpdateCoordinator):
                 report=await self.hass.async_add_executor_job(virtual_analysis)
             elif kind=="feedback":
                 report=await self.hass.async_add_executor_job(virtual_feedback_test)
+            elif kind=="grid_history":
+                options=dict(getattr(self.entry,"options",{}))
+                try:
+                    config=ShadowConfig.from_options(options)
+                    replay_opts=ReplayOptions.from_options(options)
+                except (ValueError,TypeError) as exc:
+                    raise HistoryError("history_options_invalid") from exc
+                if (not config.grid_entity or config.grid_entity in self.mapping.values()
+                        or config.sign not in ("export_positive","export_negative")):
+                    raise HistoryError("history_grid_not_configured")
+                helper=self.hass.states.get(config.reserve_entity) if config.reserve_entity else None
+                reserve=reserve_w(helper.state if helper else None,
+                                  helper.attributes.get("unit_of_measurement") if helper else None)
+                if reserve is None or reserve>MAX_RESERVE_W:
+                    raise HistoryError("history_reserve_invalid")
+                # Always start all comparisons at L1. Independent of and never
+                # assigned to the persisted real-time shadow rotation.
+                start,end=replay_opts.window(time.time())
+                rows=await recorder_records(self.hass,config.grid_entity,start,end,lambda:self._closing)
+                if self._closing:
+                    return False
+                report=await self.hass.async_add_executor_job(replay,rows,start,end,config,reserve,replay_opts)
             else:
                 config=ShadowConfig.from_options(getattr(self.entry,"options",{}))
                 report=await self.hass.async_add_executor_job(virtual_cascade_test,config.zero_wait_s,config.hysteresis_w)
@@ -203,6 +228,20 @@ class Manager(DataUpdateCoordinator):
             self._analysis[kind]={"status":report["status"],"summary":report["summary"],
                                   "error":None,"created_ts":ts,"event_type":EVENTS[kind]}
             return True
+        except HistoryError as exc:
+            self._analysis[kind]={"status":"failed","summary":None,"error":str(exc)}
+            if not self._closing:
+                _LOGGER.warning("Historical grid diagnostic unavailable: %s",exc)
+                try:
+                    ts=time.time()
+                    await self._db(self.db.observer_event,ts,GRID_HISTORY_EVENT,
+                        {"schema":1,"status":"failed","mode":"historical_grid_replay",
+                         "eligible_for_live_control":False,"eligible_for_live_curve":False,
+                         "diagnostic_only":True,"error":str(exc),"summary":None})
+                    self._analysis[kind].update(created_ts=ts,event_type=GRID_HISTORY_EVENT)
+                except Exception:
+                    _LOGGER.exception("Cannot store historical grid diagnostic failure")
+            return False
         except Exception:
             _LOGGER.exception("Offline diagnostic analysis failed")
             self._analysis[kind]={"status":"failed","summary":None,"error":"analysis_failed"}
