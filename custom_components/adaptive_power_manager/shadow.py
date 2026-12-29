@@ -1,7 +1,9 @@
 """Read-only HA shadow experiment. No real control path or calibration coupling."""
 import logging
-from .cascade import (Cascade, Model, ShadowConfig, ZERO, grid_export, reserve_w,
+from .cascade import (Cascade, Model, ShadowConfig, ZERO, reserve_w,
                       usable_surplus, power_components, ROTATION_EVENT, SAMPLE_EVENT, HEAT_EVIDENCE_W)
+
+from .grid_source import PairProgress, read_grid
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,6 +29,8 @@ class ShadowCascade:
     def __init__(self):
         self.cascade = Cascade()
         self.model = Model()
+        self.grid_progress=PairProgress()
+        self.grid_context={}
         self.config = None
         self.last_mono = None
         self.last_log = None
@@ -38,7 +42,7 @@ class ShadowCascade:
         self.response_metrics = {"peak_modeled_extra_import_w":0.,
                                  "seconds_modeled_extra_import_above_1w":0.,
                                  "peak_modeled_reserve_consumption_w":0.}
-        self.energy = {"observed_seconds":0., **{k.removesuffix("_w")+"_wh":0. for k in power_components(0.,0.,0.)}}
+        self.energy = {"observed_seconds":0., "recorded_net_import_wh":0., **{k.removesuffix("_w")+"_wh":0. for k in power_components(0.,0.,0.)}}
 
     async def restore(self,manager):
         try:
@@ -52,6 +56,8 @@ class ShadowCascade:
         self.cascade.interrupt()
         self.model.off()
         self.last_mono = None
+        self.grid_progress.reset()
+        self.grid_context={}
 
     def _data(self,status,reason,export=None,target=ZERO,power=ZERO,reserve=None):
         self.status,self.reason=status,reason
@@ -72,6 +78,10 @@ class ShadowCascade:
             "response_strategy":self.model.strategy,"heat_evidence_threshold_w":HEAT_EVIDENCE_W,
             "response_metrics_reported_grid":{k:round(v,3) for k,v in self.response_metrics.items()},
             "grid_export_w":round(export,2) if export is not None else None,
+            "grid_net_w":round(export,2) if export is not None else None,
+            "grid_source_mode":"split_export_import" if self.config and self.config.import_entity else "single_signed",
+            "grid_feed_in_w":None,"grid_import_w":None,"grid_component_skew_s":None,
+            **self.grid_context,
             "available_surplus_w":round(raw_surplus,2) if raw_surplus is not None else None,
             "reserve_w":round(reserve,2) if reserve is not None else None,
             "usable_surplus_w":round(surplus,2) if surplus is not None else None,
@@ -83,6 +93,8 @@ class ShadowCascade:
             "assumed_model_caps_w":list(self.model.caps),
             "unallocated_target_w":round(max(0.,surplus-sum(target)),2) if surplus is not None else None,
             "modeled_extra_import_w":round(components["modeled_extra_import_w"],2) if components is not None else None,
+            "modeled_total_net_import_w":round(max(0.,-export)+components["modeled_extra_import_w"],2)
+                if components is not None else None,
             "interval_energy":{k:round(v,4) for k,v in self.energy.items()}}
         if self.config:
             self.summary.update(zero_wait_s=self.config.zero_wait_s,hysteresis_w=self.config.hysteresis_w)
@@ -99,7 +111,7 @@ class ShadowCascade:
         try:
             try:
                 config=ShadowConfig.from_options(getattr(manager.entry,"options",{}))
-                if config.grid_entity and config.grid_entity in manager.mapping.values():
+                if any(e and e in manager.mapping.values() for e in (config.grid_entity,config.import_entity)):
                     raise ValueError("grid sensor cannot be a heating source")
             except (ValueError,TypeError):
                 self.interrupt()
@@ -141,23 +153,24 @@ class ShadowCascade:
                 self.interrupt()
                 self._data("blocked","actual_heaters_or_telemetry_not_ready",reserve=reserve)
             else:
-                state=manager.hass.states.get(config.grid_entity)
-                stamp=getattr(state,"last_reported",None)
-                stamp=stamp.timestamp() if stamp else None
-                export=grid_export(state.state if state else None,
-                                   state.attributes.get("unit_of_measurement") if state else None,
-                                   stamp,wall,manager.boot_wall,config.sign)
+                export,stamps,context,reason=read_grid(manager.hass,config,wall,manager.boot_wall)
+                # Regressions are checked per source, not hidden by the other one.
+                stamp=self.grid_progress.update(stamps) if export is not None else None
                 if export is None:
                     self.interrupt()
-                    self._data("waiting_for_data","grid_report_invalid_or_stale",reserve=reserve)
-                elif self.cascade.last_stamp is not None and stamp < self.cascade.last_stamp:
+                    self.grid_context=context
+                    self._data("waiting_for_data",reason,reserve=reserve)
+                elif stamp is None:
                     self.interrupt()
+                    self.grid_context=context
                     self._data("waiting_for_data","grid_report_regressed",reserve=reserve)
                 else:
                     dt=mono-self.last_mono if self.last_mono is not None else 0.
                     if dt>2.5 or dt<0:
                         self.interrupt()
+                        stamp=self.grid_progress.update(stamps)
                         dt=0.
+                    self.grid_context=context
                     # Only the net export beyond the user-selected reserve
                     # may be assigned. The reserve is read again every tick.
                     surplus=usable_surplus(export,reserve)
@@ -167,6 +180,7 @@ class ShadowCascade:
                     self.cascade.record_power(power,self.model.levels)
                     self.last_mono=mono
                     self.energy["observed_seconds"]+=dt
+                    self.energy["recorded_net_import_wh"]+=max(0.,-export)*dt/3600
                     components=power_components(export,reserve,sum(power))
                     for key,value in components.items():
                         self.energy[key.removesuffix("_w")+"_wh"]+=value*(dt/3600)
@@ -182,6 +196,7 @@ class ShadowCascade:
                             {"previous_lead":old_lead,"next_lead":self.cascade.lead,
                              "rotation_count":self.cascade.cycles,"mode":"shadow_model_only",
                              "grid_export_w":export,"reserve_w":reserve,"usable_surplus_w":surplus,
+                             "grid_source_mode":context["grid_source_mode"],
                              "confirmed_peak_model_w":self.cascade.last_completed_peak_w,
                              "heat_evidence_threshold_w":HEAT_EVIDENCE_W})
                         rotation_saved = True
