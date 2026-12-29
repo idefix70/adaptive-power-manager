@@ -2,6 +2,8 @@
 from homeassistant.components.sensor import SensorEntity,SensorDeviceClass
 from homeassistant.const import EntityCategory
 from .entity import APMEntity
+from .const import PHASES
+from .drift import STATES
 
 ENUMS={
  "observer_status":["starting","monitoring","database_error"],
@@ -18,6 +20,8 @@ ENUMS={
  "live_shutdown":["idle","in_progress","confirmed","unconfirmed"],
 }
 
+ENUMS.update({f"drift_l{p}":list(STATES) for p in PHASES})
+
 class APMSensor(APMEntity,SensorEntity):
     def __init__(self,manager,key,unit=None,diag=False):
         super().__init__(manager,key)
@@ -32,11 +36,18 @@ class APMSensor(APMEntity,SensorEntity):
 
     @property
     def native_value(self):
-        return (self.coordinator.data or {}).get(self._key)
+        data=self.coordinator.data or {}
+        if self._key.startswith("drift_l"):
+            return data.get("phase_drift",{}).get(self._key[-1],{}).get("status")
+        return data.get(self._key)
 
     @property
     def extra_state_attributes(self):
         data=self.coordinator.data or {}
+        if self._key.startswith("drift_l"):
+            drift=data.get("phase_drift",{}).get(self._key[-1],{})
+            return {"current":drift.get("current"),"last_segment":drift.get("last_segment"),
+                    "diagnostic_only":True}
         if self._key=="preflight":
             return {"source_key":data.get("preflight_detail")}
         if self._key=="calibration_status":
@@ -63,6 +74,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
           "thermal_total","stored_phase_samples","temperature_bottom_status","temperature_top_status",
           "temperature_bottom_age","temperature_top_age","preflight","live_calibration",
           "calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration","live_settling_duration","calibration_settling_duration"]
+    keys.extend(f"drift_l{p}" for p in PHASES)
     async_add_entities([APMSensor(m,k,"s" if k.endswith(("_age","_duration")) else "%" if k in ("calibration_target","live_target") else None,
         diag=k not in ("calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_calibration","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration","live_settling_duration","calibration_settling_duration"))
         for k in keys])
