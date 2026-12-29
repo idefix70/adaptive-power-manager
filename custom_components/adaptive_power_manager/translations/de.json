@@ -409,6 +409,17 @@
           "no_data": "Keine auswertbaren historischen Messwerte",
           "failed": "Historiensuche fehlgeschlagen"
         }
+      },
+      "optimization": {
+        "name": "PV-Kaskade – Regelvergleich",
+        "state": {
+          "idle": "Bereit",
+          "running": "Regelparameter werden verglichen",
+          "completed": "Regelvergleich abgeschlossen",
+          "limited": "Regelvergleich – begrenzte Aussagekraft",
+          "no_data": "Keine auswertbaren Daten",
+          "failed": "Regelvergleich fehlgeschlagen"
+        }
       }
     },
     "button": {
@@ -453,6 +464,9 @@
       },
       "grid_search_start": {
         "name": "PV-Historie automatisch durchsuchen und simulieren"
+      },
+      "optimization_start": {
+        "name": "Regelparameter virtuell optimieren"
       }
     }
   },
