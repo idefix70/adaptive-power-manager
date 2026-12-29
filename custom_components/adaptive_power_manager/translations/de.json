@@ -293,6 +293,42 @@
       },
       "calibration_settling_duration": {
         "name": "Kalibrierungssimulation – letzte Einschwingzeit"
+      },
+      "drift_l1": {
+        "name": "Leistungsdrift L1",
+        "state": {
+          "idle": "Inaktiv",
+          "invalid_data": "Messdaten ungültig",
+          "waiting_feedback": "Warte auf Stellwertrückmeldung",
+          "collecting": "Messdaten werden gesammelt",
+          "falling": "Leistung sinkt",
+          "rising": "Leistung steigt",
+          "no_clear_trend": "Kein eindeutiger Trend"
+        }
+      },
+      "drift_l2": {
+        "name": "Leistungsdrift L2",
+        "state": {
+          "idle": "Inaktiv",
+          "invalid_data": "Messdaten ungültig",
+          "waiting_feedback": "Warte auf Stellwertrückmeldung",
+          "collecting": "Messdaten werden gesammelt",
+          "falling": "Leistung sinkt",
+          "rising": "Leistung steigt",
+          "no_clear_trend": "Kein eindeutiger Trend"
+        }
+      },
+      "drift_l3": {
+        "name": "Leistungsdrift L3",
+        "state": {
+          "idle": "Inaktiv",
+          "invalid_data": "Messdaten ungültig",
+          "waiting_feedback": "Warte auf Stellwertrückmeldung",
+          "collecting": "Messdaten werden gesammelt",
+          "falling": "Leistung sinkt",
+          "rising": "Leistung steigt",
+          "no_clear_trend": "Kein eindeutiger Trend"
+        }
       }
     },
     "button": {
