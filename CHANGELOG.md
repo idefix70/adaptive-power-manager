@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.11 – Offline virtual strategy optimization
+- Compare 12 causal downward-prediction and adaptive upward-slew parameter combinations with the existing fast strategy. Freeze the same reserve in all variants; maintain observed-budget rotation and sequential allocation.
+- Rank only on independent fictional tuning profiles, at 90/95/98/100% retained usable capture. Report separate holdout results, delayed reporting and optional re-read historical windows/fictional overlays from the previous search. Record peak, duration, extra import, reserve erosion and capture; flag deterioration on individual holdout cases.
+- Read-only background diagnostic, no automatic setting changes, no change to physical calibration, guards, runtime shadow parameters or database schemas.
+
 ## 0.3.10 – Split net-power input and historical PV search
 - Optional separate nonnegative import sensor alongside feed-in sensor; signed single-sensor compatibility. Validate both sources, combine export minus import, require paired report advancement for virtual zero rotation, expose component values and skew.
 - Align historical channels independently without extending one channel's hold from another. Report actual covered net reference, per-channel coverage and net import separately from modeled additional import.
