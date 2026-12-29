@@ -384,7 +384,8 @@
           "zero_wait": "Waiting for confirmed zero",
           "idle": "No surplus",
           "storage_error": "Storage error – paused",
-          "config_error": "Invalid settings"
+          "config_error": "Invalid settings",
+          "waiting_for_reserve": "Waiting for valid export reserve helper"
         }
       }
     },
@@ -431,7 +432,7 @@
     "step": {
       "init": {
         "title": "Virtual PV cascade control",
-        "description": "Simulation only. Maximum powers are model assumptions, not verified hardware limits. Verify the grid export sign. Live configuration is not changed.",
+        "description": "Simulation only. Maximum powers are model assumptions, not verified hardware limits. Verify the grid export sign. Live configuration is not changed. Shadow mode requires a number helper (input_number) with unit W. Its reserve is subtracted at each calculation.",
         "data": {
           "shadow_enabled": "Enable PV shadow mode (read-only)",
           "grid_sign": "Sign of grid export",
@@ -440,13 +441,16 @@
           "grid_entity": "Net power at grid connection (W or kW, optional)",
           "virtual_cap_w1": "Assumed virtual maximum power L1 (W)",
           "virtual_cap_w2": "Assumed virtual maximum power L2 (W)",
-          "virtual_cap_w3": "Assumed virtual maximum power L3 (W)"
+          "virtual_cap_w3": "Assumed virtual maximum power L3 (W)",
+          "reserve_entity": "Export reserve (number helper in W)"
         }
       }
     },
     "error": {
       "invalid_shadow_options": "Select a grid sensor and sign and enter valid values before enabling.",
-      "invalid_grid_source": "Grid sensor is missing or already assigned to a heater channel."
+      "invalid_grid_source": "Grid sensor is missing or already assigned to a heater channel.",
+      "reserve_required": "Select a number helper for the export reserve.",
+      "reserve_missing": "The selected number helper does not exist."
     }
   }
 }
