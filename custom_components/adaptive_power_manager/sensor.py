@@ -7,7 +7,7 @@ from .drift import STATES
 from .history_analysis import STATES as ANALYSIS_STATES
 
 ENUMS={
- "shadow_cascade":["disabled","waiting_for_data","blocked","active","zero_wait","idle","storage_error","config_error"],
+ "shadow_cascade":["disabled","waiting_for_reserve","waiting_for_data","blocked","active","zero_wait","idle","storage_error","config_error"],
  "observer_status":["starting","monitoring","database_error"],
  "temperature_bottom_status":["waiting_for_report","unknown","unavailable","invalid_value","invalid_unit","implausible","future_report","stale_report","fresh"],
  "temperature_top_status":["waiting_for_report","unknown","unavailable","invalid_value","invalid_unit","implausible","future_report","stale_report","fresh"],
