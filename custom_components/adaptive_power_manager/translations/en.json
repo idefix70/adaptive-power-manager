@@ -293,6 +293,42 @@
       },
       "calibration_settling_duration": {
         "name": "Calibration simulation – last settling duration"
+      },
+      "drift_l1": {
+        "name": "Power drift L1",
+        "state": {
+          "idle": "Idle",
+          "invalid_data": "Telemetry invalid",
+          "waiting_feedback": "Waiting for matching feedback",
+          "collecting": "Collecting observations",
+          "falling": "Power falling",
+          "rising": "Power rising",
+          "no_clear_trend": "No clear trend"
+        }
+      },
+      "drift_l2": {
+        "name": "Power drift L2",
+        "state": {
+          "idle": "Idle",
+          "invalid_data": "Telemetry invalid",
+          "waiting_feedback": "Waiting for matching feedback",
+          "collecting": "Collecting observations",
+          "falling": "Power falling",
+          "rising": "Power rising",
+          "no_clear_trend": "No clear trend"
+        }
+      },
+      "drift_l3": {
+        "name": "Power drift L3",
+        "state": {
+          "idle": "Idle",
+          "invalid_data": "Telemetry invalid",
+          "waiting_feedback": "Waiting for matching feedback",
+          "collecting": "Collecting observations",
+          "falling": "Power falling",
+          "rising": "Power rising",
+          "no_clear_trend": "No clear trend"
+        }
       }
     },
     "button": {
