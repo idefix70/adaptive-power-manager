@@ -10,6 +10,7 @@ import tempfile
 import time
 import types
 import unittest
+import unittest.mock
 
 ROOT=Path(__file__).resolve().parents[1]
 PACKAGE="adaptive_power_manager"
@@ -470,6 +471,71 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reports["virtual_feedback_test"]["mode"],"synthetic_only")
             self.assertFalse(reports["virtual_cascade_test"]["eligible_for_live_control"])
             self.assertEqual(reports["virtual_cascade_test"]["summary"]["next_lead"],2)
+    async def test_grid_history_reads_recorder_only_and_keeps_rotation_live_guard_untouched(self):
+        from adaptive_power_manager.grid_history import EVENT
+        from adaptive_power_manager.cascade import ROTATION_EVENT
+        from adaptive_power_manager.shadow import restore_rotation
+        await self.manager._db(self.manager.db.observer_event,time.time(),ROTATION_EVENT,
+            {"previous_lead":1,"next_lead":2,"rotation_count":1})
+        await self.manager.shadow.restore(self.manager)
+        self.entry.options={"shadow_enabled":False,"grid_entity":"sensor.grid_power",
+            "grid_sign":"export_negative","reserve_entity":"input_number.reserve",
+            "history_hours":1,"history_offset_hours":24,"history_hold_s":10,"zero_wait_s":2}
+        helper=types.SimpleNamespace(state="50",attributes={"unit_of_measurement":"W"})
+        self.hass.states["input_number.reserve"]=helper
+        before=self.manager.live.data().copy()
+        calls=[]
+        fake_recorder=types.ModuleType("homeassistant.components.recorder")
+        fake_history=types.SimpleNamespace()
+        def get_significant_states(hass,start,end,**kw):
+            self.assertEqual(kw["entity_ids"],["sensor.grid_power"])
+            self.assertFalse(kw["include_start_time_state"])
+            self.assertFalse(kw["significant_changes_only"])
+            self.assertFalse(kw["no_attributes"])
+            calls.append((start,end))
+            t0=int(start.timestamp())+1
+            return {"sensor.grid_power":[types.SimpleNamespace(
+                last_updated=datetime.fromtimestamp(t0+t,timezone.utc),
+                state="-1500" if t<60 else "0",
+                attributes={"unit_of_measurement":"W"}) for t in range(180)]}
+        fake_history.get_significant_states=get_significant_states
+        fake_recorder.history=fake_history
+        fake_recorder.get_instance=lambda hass:types.SimpleNamespace(async_add_executor_job=hass.async_add_executor_job)
+        with unittest.mock.patch.dict(sys.modules,{"homeassistant.components.recorder":fake_recorder}):
+            self.assertTrue(await self.manager.run_drift_analysis("grid_history"))
+        result=self.manager.data["drift_analysis"]["grid_history"]
+        self.assertEqual(result["status"],"limited")
+        self.assertEqual(result["summary"]["current_reserve_w"],50.)
+        self.assertEqual(result["summary"]["initial_virtual_lead"],1)
+        self.assertEqual(result["summary"]["grid_sign"],"export_negative")
+        self.assertGreater(result["summary"]["variants"]["fast"]["modeled_capture_wh"],0.)
+        self.assertEqual(result["summary"]["variants"]["fast"]["rotations"],1)
+        self.assertEqual(len(calls),1)
+        self.assertAlmostEqual(calls[0][1].timestamp(),time.time()-86400-60,delta=5.)
+        self.assertEqual(helper.state,"50")
+        self.assertEqual(self.manager.live.data(),before)
+        self.assertEqual(self.manager.shadow.cascade.lead,2)
+        self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(2,1))
+        with sqlite3.connect(self.manager.db.observer) as con:
+            d=json.loads(con.execute("select details_json from observer_runs where event_type=?",(EVENT,)).fetchone()[0])
+            self.assertFalse(d["eligible_for_live_control"])
+            self.assertFalse(d["eligible_for_live_curve"])
+            self.assertEqual(d["mode"],"historical_grid_replay")
+            self.assertEqual(con.execute("select count(*) from observer_runs where event_type=?",(ROTATION_EVENT,)).fetchone()[0],1)
+        with sqlite3.connect(self.manager.db.calibration) as con:
+            self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
+            self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
+
+    async def test_grid_history_expected_error_is_visible_and_recorded(self):
+        from adaptive_power_manager.grid_history import EVENT
+        self.entry.options={}
+        self.assertFalse(await self.manager.run_drift_analysis("grid_history"))
+        self.assertEqual(self.manager.data["drift_analysis"]["grid_history"]["error"],"history_grid_not_configured")
+        with sqlite3.connect(self.manager.db.observer) as con:
+            d=json.loads(con.execute("select details_json from observer_runs where event_type=?",(EVENT,)).fetchone()[0])
+            self.assertEqual(d["status"],"failed")
+            self.assertEqual(d["error"],"history_grid_not_configured")
+
     async def test_shadow_round_robin_persists_and_never_acts(self):
         from adaptive_power_manager.shadow import restore_rotation, ShadowCascade
         from adaptive_power_manager.telemetry import preflight
@@ -732,9 +798,11 @@ class PackageTests(unittest.TestCase):
         for lang in ("de","en"):
             trans=json.loads((root/"translations"/f"{lang}.json").read_text())
             self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure","live_setup"})
-            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","live_arm","live_start","live_abort","live_recover"})
+            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","live_arm","live_start","live_abort","live_recover"})
             self.assertIn("shadow_cascade",trans["entity"]["sensor"])
             self.assertIn("virtual_cascade",trans["entity"]["sensor"])
+            self.assertIn("grid_history",trans["entity"]["sensor"])
+            self.assertTrue({"history_hours","history_offset_hours","history_hold_s"}<=set(trans["options"]["step"]["init"]["data"]))
             self.assertIn("grid_sign",trans["options"]["step"]["init"]["data"])
             self.assertIn("reserve_entity",trans["options"]["step"]["init"]["data"])
             self.assertIn("waiting_for_reserve",trans["entity"]["sensor"]["shadow_cascade"]["state"])
