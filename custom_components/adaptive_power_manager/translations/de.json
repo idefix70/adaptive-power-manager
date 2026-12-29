@@ -329,6 +329,28 @@
           "rising": "Leistung steigt",
           "no_clear_trend": "Kein eindeutiger Trend"
         }
+      },
+      "drift_history": {
+        "name": "Zeitabhängige Kennlinienanalyse",
+        "state": {
+          "idle": "Inaktiv",
+          "running": "Analyse läuft",
+          "completed": "Simulation abgeschlossen",
+          "limited": "Historische Analyse – begrenzte Abdeckung",
+          "no_data": "Keine auswertbaren Daten",
+          "failed": "Analyse fehlgeschlagen"
+        }
+      },
+      "drift_model": {
+        "name": "Driftmodell – Simulation",
+        "state": {
+          "idle": "Inaktiv",
+          "running": "Analyse läuft",
+          "completed": "Simulation abgeschlossen",
+          "limited": "Historische Analyse – begrenzte Abdeckung",
+          "no_data": "Keine auswertbaren Daten",
+          "failed": "Analyse fehlgeschlagen"
+        }
       }
     },
     "button": {
@@ -355,6 +377,12 @@
       },
       "live_recover": {
         "name": "Nach manueller Anlagenprüfung: AUS prüfen und Sperre zurücksetzen"
+      },
+      "drift_history_start": {
+        "name": "Vorhandene Messdaten analysieren"
+      },
+      "drift_model_simulate": {
+        "name": "Driftmodell simulieren (alle Phasen)"
       }
     }
   }
