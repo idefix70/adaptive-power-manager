@@ -6,6 +6,10 @@ from .virtual_feedback import PHASES, VirtualPlant, clamp, nominal_power, nomina
 DEFAULT_ZERO_WAIT_S = 15
 DEFAULT_HYSTERESIS_W = 25.
 SYNTHETIC_RESERVE_W = 100.  # fictional test setting, never a fallback for a real helper
+HEAT_EVIDENCE_W = 1.  # same per-phase virtual power tolerance as zero confirmation
+BASELINE_RESPONSE = "symmetric_v037"
+FAST_RESPONSE = "fast_reduction_v038"
+RESPONSE_STRATEGIES = (BASELINE_RESPONSE, FAST_RESPONSE)
 DEFAULT_CAPS = tuple(nominal_power(p, 100.) for p in PHASES)
 ZERO = (0., 0., 0.)
 MAX_GRID_AGE_S = 10
@@ -120,6 +124,11 @@ class Cascade:
     engaged: int = 0
     zero_since: float | None = None
     last_stamp: float | None = None
+    cycle_heated: bool = False
+    cycle_peak_w: float = 0.
+    ignored_no_heat_cycles: int = 0
+    last_completed_peak_w: float | None = None
+    last_cycle_result: str | None = None
 
     @property
     def order(self):
@@ -131,12 +140,28 @@ class Cascade:
         self.engaged = 0
         self.zero_since = None
         self.last_stamp = None
+        self.cycle_heated = False
+        self.cycle_peak_w = 0.
+
+    def record_power(self, powers, applied):
+        """Evidence from a valid modeled tick, never merely a positive target.
+        At least one commanded phase must exceed the existing 1 W zero
+        tolerance. A tail after an interruption cannot qualify a new cycle.
+        """
+        if self.active:
+            peak=0.
+            for power,output in zip(powers,applied):
+                p,level=number(power),number(output)
+                if p is not None and level is not None and level>0:
+                    peak=max(peak,p)
+            self.cycle_peak_w=max(self.cycle_peak_w,peak)
+            self.cycle_heated=self.cycle_peak_w>HEAT_EVIDENCE_W
 
     def step(self, surplus, caps, stamp, confirmed_zero, wait=DEFAULT_ZERO_WAIT_S,
              hysteresis=DEFAULT_HYSTERESIS_W):
         """Allocate watts, in order; an additional phase requires spare margin.
-        Rotation requires a regular active cycle and advancing, confirmed zero
-        reports. The lead is persisted by the caller before publishing a rotation.
+        Rotation requires measured virtual heating evidence during a regular
+        active cycle and advancing, confirmed zero reports. The lead is persisted by the caller before publishing a rotation.
         """
         if (number(surplus) is None or number(stamp) is None
                 or len(caps)!=3 or any(number(c) is None or c<=0 for c in caps)
@@ -153,12 +178,19 @@ class Cascade:
                 if self.zero_since is None:
                     self.zero_since = stamp
                 if stamp - self.zero_since >= wait:
-                    self.lead = self.lead % 3 + 1
-                    self.cycles += 1
+                    rotated=self.cycle_heated
+                    self.last_completed_peak_w=self.cycle_peak_w
+                    if rotated:
+                        self.lead = self.lead % 3 + 1
+                        self.cycles += 1
+                        self.last_cycle_result="heated_rotated"
+                    else:
+                        self.ignored_no_heat_cycles += 1
+                        self.last_cycle_result="no_heat_ignored"
                     self.interrupt()
                     # Keep last zero report so duplicate messages cannot advance.
                     self.last_stamp = stamp
-                    return ZERO, True
+                    return ZERO, rotated
             return ZERO, False
         self.zero_since = None
         self.active = True
@@ -181,9 +213,14 @@ class Cascade:
 class Model:
     """One bounded virtual feedback experiment, scaled by assumed capacities."""
     caps: tuple = DEFAULT_CAPS
+    strategy: str = FAST_RESPONSE
     plants: list = field(default_factory=lambda: [VirtualPlant(p) for p in PHASES])
     levels: list = field(default_factory=lambda: [0.]*3)
     last_targets: list = field(default_factory=lambda: [0.]*3)
+
+    def __post_init__(self):
+        if self.strategy not in RESPONSE_STRATEGIES:
+            raise ValueError("unknown virtual response strategy")
 
     def off(self):
         self.plants = [VirtualPlant(p) for p in PHASES]
@@ -204,6 +241,10 @@ class Model:
     def step(self, targets, t, scenario="nominal"):
         available = self.available(t,scenario)
         powers = []
+        # Read the same fictional plant feedback before changing any phase.
+        # Do not use tomorrow's surplus, nor the hidden disturbance, to decide
+        # the controller response. The plant equations below remain identical.
+        over_budget=sum(p.power for p in self.plants)>sum(targets)+HEAT_EVIDENCE_W
         for i, p in enumerate(self.plants):
             target = targets[i]
             base = nominal_power(p.phase, 100.)
@@ -215,7 +256,16 @@ class Model:
                 ff = nominal_level(p.phase, target / self.caps[i] * base)
                 last_ff = nominal_level(p.phase, self.last_targets[i] / self.caps[i] * base)
                 desired = self.levels[i] + ff-last_ff + .004*(target-p.power)
-                level = clamp(clamp(desired,self.levels[i]-RATE_PP_S,self.levels[i]+RATE_PP_S))
+                previous=self.levels[i]
+                if self.strategy==FAST_RESPONSE and target<self.last_targets[i]:
+                    # A reduction need not wait for the upward slew limit.
+                    level=clamp(min(previous,ff,desired))
+                else:
+                    level=clamp(clamp(desired,previous-RATE_PP_S,previous+RATE_PP_S))
+                if self.strategy==FAST_RESPONSE and over_budget:
+                    # Do not raise any phase while the total measured model
+                    # power already exceeds its assigned budget.
+                    level=min(level,previous)
             p.applied = self.levels[i] = level
             self.last_targets[i] = target
             expected = nominal_power(p.phase,level)/base*available[i]
@@ -256,8 +306,10 @@ def virtual_cascade_test(wait=DEFAULT_ZERO_WAIT_S,hysteresis=DEFAULT_HYSTERESIS_
                 caps = tuple(min(a,b) for a,b in zip(model.caps,model.available(t,"voltage_and_drift")))
                 target, rotated = cascade.step(surplus,caps,t,model.confirmed_zero(),wait,hysteresis)
                 power = model.step(target,t,"voltage_and_drift")
+                cascade.record_power(power,model.levels)
                 if rotated:
-                    rotations.append({"t_s":t,"next_lead":cascade.lead,"cycle":cycle+1,"segment":segment})
+                    rotations.append({"t_s":t,"next_lead":cascade.lead,"cycle":cycle+1,"segment":segment,
+                                      "confirmed_peak_model_w":cascade.last_completed_peak_w})
                 for i in range(3):
                     phase_seconds[i] += target[i] > 0
                     energy[i] += power[i]/3600
@@ -269,7 +321,8 @@ def virtual_cascade_test(wait=DEFAULT_ZERO_WAIT_S,hysteresis=DEFAULT_HYSTERESIS_
                                   "grid_export_w":export,"reserve_w":reserve,"surplus_w":surplus,
                                   "modeled_remaining_grid_export_w":export-total,
                                   "target_w":target,"model_power_w":power,
-                                  "model_cap_w":caps,"model_level_pct":tuple(model.levels),"rotated":rotated})
+                                  "model_cap_w":caps,"model_level_pct":tuple(model.levels),"rotated":rotated,
+                                  "cycle_heated":cascade.cycle_heated})
     # Explicit invalid-data/restart checks independent of the four-cycle result.
     probe = Cascade(lead=2)
     probe.step(2000.,DEFAULT_CAPS,0,False,wait,hysteresis)
@@ -285,14 +338,27 @@ def virtual_cascade_test(wait=DEFAULT_ZERO_WAIT_S,hysteresis=DEFAULT_HYSTERESIS_
     changing=Cascade()
     before,_=changing.step(usable_surplus(500.,100.),DEFAULT_CAPS,0,False,wait,hysteresis)
     after,_=changing.step(usable_surplus(500.,250.),DEFAULT_CAPS,1,False,wait,hysteresis)
+    changing.record_power((200.,0.,0.),(45.,0.,0.))
     stopped,early=changing.step(usable_surplus(500.,600.),DEFAULT_CAPS,2,False,wait,hysteresis)
     _,at_zero=changing.step(usable_surplus(500.,600.),DEFAULT_CAPS,3,True,wait,hysteresis)
     _,at_end=changing.step(usable_surplus(500.,600.),DEFAULT_CAPS,3+wait,True,wait,hysteresis)
     broken=Cascade()
     broken.step(usable_surplus(500.,100.),DEFAULT_CAPS,0,False,wait,hysteresis)
+    broken.record_power((200.,0.,0.),(45.,0.,0.))
     invalid_target,invalid_rotate=broken.step(usable_surplus(500.,None),DEFAULT_CAPS,1,False,wait,hysteresis)
     _,recovered_zero=broken.step(usable_surplus(50.,100.),DEFAULT_CAPS,2+wait,True,wait,hysteresis)
+    winter_above=Cascade()
+    for i,spike in enumerate((3.9,6.8,6.8)):
+        t=i*(wait+5)
+        winter_above.step(spike,DEFAULT_CAPS,t,False,wait,hysteresis)
+        winter_above.record_power(ZERO,(4.,0.,0.))
+        winter_above.step(0.,DEFAULT_CAPS,t+1,True,wait,hysteresis)
+        winter_above.step(0.,DEFAULT_CAPS,t+1+wait,True,wait,hysteresis)
     checks = {"start_sequence": starts == [1,2,3,1],
+              "unproductive_cycles_do_not_rotate": winter_above.lead==1 and winter_above.cycles==0
+                   and winter_above.ignored_no_heat_cycles==3 and not winter_above.active,
+              "rotation_requires_heating": len(rotations)==4 and all(
+                   r["confirmed_peak_model_w"]>HEAT_EVIDENCE_W for r in rotations),
               "winter_no_spurious_cycles": not winter.active and winter.cycles==0,
               "reserve_change_immediate": sum(before)==400. and sum(after)==250. and stopped==ZERO and not early,
               "usable_zero_rotation_after_confirmation": (at_zero if wait==0 else at_end) and changing.lead==2 and changing.cycles==1,
@@ -303,6 +369,7 @@ def virtual_cascade_test(wait=DEFAULT_ZERO_WAIT_S,hysteresis=DEFAULT_HYSTERESIS_
               "invalid_zero_without_rotation": invalid==ZERO and not rotated and not after_invalid and probe.lead==2,
               "restart_zero_without_rotation": not after_restart and restarted.lead==2,
               "final_model_zero": model.confirmed_zero()}
+    comparison=response_comparison(hysteresis)
     # A short drop to zero may be truly zero only when the model decays; model
     # zero confirmation must be from the virtual applied output AND power.
     return {"status":"completed" if all(checks.values()) else "failed",
@@ -312,5 +379,84 @@ def virtual_cascade_test(wait=DEFAULT_ZERO_WAIT_S,hysteresis=DEFAULT_HYSTERESIS_
                        "virtual_energy_wh_by_phase":[round(v,3) for v in energy],
                        **{k:round(v,3) for k,v in totals.items()},
                        "zero_wait_s":wait,"hysteresis_w":hysteresis,"synthetic_reserve_w":reserve,
+                       "response_strategy":model.strategy,"heat_evidence_threshold_w":HEAT_EVIDENCE_W,
+                       "ignored_no_heat_cycles":winter_above.ignored_no_heat_cycles,
+                       "response_comparison":comparison["summary"],
                        "nominal_model_caps_w":DEFAULT_CAPS},
-            "trace":trace}
+            "trace":trace,"response_comparison":comparison}
+
+
+def _steps(*segments):
+    return [value for value,length in segments for _ in range(length)]
+
+
+def response_comparison(hysteresis=DEFAULT_HYSTERESIS_W):
+    """Same synthetic plant, reserve, caps, reporting and disturbances for both
+    strategies. Evaluate against the simulated actual grid budget, not the
+    delayed input. This is a diagnostic comparison, not a physical guarantee.
+    """
+    abrupt=_steps((0.,15),(5600.,80),(1800.,40),(3300.,40),(300.,45),(4500.,55),
+                  (-500.,65))
+    gradual=([0.]*15+[65.*t for t in range(81)]+[5200.]*40
+             +[max(100.,5200.-45.*t) for t in range(115)]+[0.]*65)
+    flicker=_steps((0.,15),(2200.,60))+[1500. if (t//8)%2 else 4200. for t in range(112)]+[0.]*65
+    scenarios={
+        "abrupt":(abrupt,1,0),
+        "gradual":(gradual,1,0),
+        "flicker":(flicker,1,0),
+        "abrupt_delayed":(abrupt,2,4),
+    }
+    summary={}
+    details={}
+    reserve=SYNTHETIC_RESERVE_W
+    for name,(profile,period,delay) in scenarios.items():
+        results={}
+        series={}
+        for strategy in RESPONSE_STRATEGIES:
+            model=Model(strategy=strategy)
+            cascade=Cascade()
+            totals={k.removesuffix("_w")+"_wh":0. for k in power_components(0.,reserve,0.)}
+            max_import=0.
+            seconds_import=0
+            trace=[]
+            for t,actual in enumerate(profile):
+                # Held, time-delayed report. No controller access to actual
+                # until the sampled report arrives (the evaluator knows it).
+                stamp=max(0,((t-delay)//period)*period)
+                reported=profile[stamp]
+                budget=usable_surplus(reported,reserve)
+                target,rotated=cascade.step(budget,model.caps,stamp,model.confirmed_zero(),
+                                            DEFAULT_ZERO_WAIT_S,hysteresis)
+                power=model.step(target,t,"voltage_and_drift")
+                cascade.record_power(power,model.levels)
+                metrics=power_components(actual,reserve,sum(power))
+                for key,value in metrics.items():
+                    totals[key.removesuffix("_w")+"_wh"]+=value/3600
+                extra=metrics["modeled_extra_import_w"]
+                max_import=max(max_import,extra)
+                seconds_import+=extra>HEAT_EVIDENCE_W
+                # Bounded sampled trace, with all input edges and power peaks
+                # available through the all-tick aggregate metrics.
+                if t%5==0 or t==len(profile)-1 or (t and actual!=profile[t-1] and name!="gradual"):
+                    trace.append({"t_s":t,"virtual_actual_export_w":actual,
+                                  "reported_export_w":reported,"report_age_s":t-stamp,
+                                  "usable_reported_w":budget,"virtual_target_w":target,
+                                  "modeled_power_w":power,"modeled_output_pct":tuple(model.levels),
+                                  "modeled_extra_import_w":extra})
+            results[strategy]={**{k:round(v,3) for k,v in totals.items()},
+                "peak_modeled_extra_import_w":round(max_import,3),
+                "seconds_modeled_extra_import_above_1w":seconds_import,
+                "duration_s":len(profile)}
+            series[strategy]=trace
+        baseline=results[BASELINE_RESPONSE]
+        fast=results[FAST_RESPONSE]
+        summary[name]={"grid_report_interval_s":period,"grid_report_delay_s":delay,
+                       "baseline":baseline,"fast_reduction":fast,
+                       "modeled_import_reduction_wh":round(
+                           baseline["modeled_extra_import_wh"]-fast["modeled_extra_import_wh"],3),
+                       "modeled_usable_capture_change_wh":round(
+                           fast["modeled_usable_capture_wh"]-baseline["modeled_usable_capture_wh"],3)}
+        details[name]=series
+    return {"summary":summary,"trace":details,"synthetic_reserve_w":reserve,
+            "model":"identical first-order fictitious phase plants; same voltage/drift and input per scenario",
+            "baseline":BASELINE_RESPONSE,"candidate":FAST_RESPONSE}
