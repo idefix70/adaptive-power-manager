@@ -21,7 +21,10 @@ from .calibration import CalibrationPlanner
 from .calibration_runner import VirtualCalibrationRunner, VirtualFault, VirtualAbort, SCENARIOS
 from .live_controller import LiveController
 from .measurement import MeasurementTiming
-from .history_analysis import EVENTS, historical_analysis, virtual_analysis
+from .history_analysis import EVENTS as DRIFT_EVENTS, historical_analysis, virtual_analysis
+from .virtual_feedback import virtual_feedback_test
+
+EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test"}
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -179,8 +182,10 @@ class Manager(DataUpdateCoordinator):
             if kind=="history":
                 report=await self.hass.async_add_executor_job(
                     historical_analysis,self.db.calibration,self.db.observer)
-            else:
+            elif kind=="simulation":
                 report=await self.hass.async_add_executor_job(virtual_analysis)
+            else:
+                report=await self.hass.async_add_executor_job(virtual_feedback_test)
             if self._closing:
                 return False
             ts=time.time()
@@ -190,7 +195,7 @@ class Manager(DataUpdateCoordinator):
                                   "error":None,"created_ts":ts,"event_type":EVENTS[kind]}
             return True
         except Exception:
-            _LOGGER.exception("Offline drift analysis failed")
+            _LOGGER.exception("Offline diagnostic analysis failed")
             self._analysis[kind]={"status":"failed","summary":None,"error":"analysis_failed"}
             return False
         finally:
