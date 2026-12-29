@@ -351,6 +351,17 @@
           "no_data": "Keine auswertbaren Daten",
           "failed": "Analyse fehlgeschlagen"
         }
+      },
+      "virtual_feedback": {
+        "name": "Virtuelle Leistungsregelung",
+        "state": {
+          "idle": "Inaktiv",
+          "running": "Simulation läuft",
+          "completed": "Simulation abgeschlossen",
+          "limited": "Begrenzte Auswertung",
+          "no_data": "Keine auswertbaren Daten",
+          "failed": "Simulation fehlgeschlagen"
+        }
       }
     },
     "button": {
@@ -383,6 +394,9 @@
       },
       "drift_model_simulate": {
         "name": "Driftmodell simulieren (alle Phasen)"
+      },
+      "virtual_feedback_start": {
+        "name": "Virtuelle Leistungsregelung testen (alle Phasen)"
       }
     }
   }
