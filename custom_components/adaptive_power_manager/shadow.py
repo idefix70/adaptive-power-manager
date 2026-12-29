@@ -1,7 +1,7 @@
 """Read-only HA shadow experiment. No real control path or calibration coupling."""
 import logging
 from .cascade import (Cascade, Model, ShadowConfig, ZERO, grid_export, reserve_w,
-                      usable_surplus, power_components, ROTATION_EVENT, SAMPLE_EVENT)
+                      usable_surplus, power_components, ROTATION_EVENT, SAMPLE_EVENT, HEAT_EVIDENCE_W)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,6 +35,9 @@ class ShadowCascade:
         self.reason = None
         self.summary = {}
         self.reserve_value = None
+        self.response_metrics = {"peak_modeled_extra_import_w":0.,
+                                 "seconds_modeled_extra_import_above_1w":0.,
+                                 "peak_modeled_reserve_consumption_w":0.}
         self.energy = {"observed_seconds":0., **{k.removesuffix("_w")+"_wh":0. for k in power_components(0.,0.,0.)}}
 
     async def restore(self,manager):
@@ -61,6 +64,13 @@ class ShadowCascade:
             "lead_phase":self.cascade.lead,
             "activation_order":list(self.cascade.order),
             "rotation_count":self.cascade.cycles,"cycle_active":self.cascade.active,
+            "cycle_heated":self.cascade.cycle_heated,
+            "cycle_peak_model_w":round(self.cascade.cycle_peak_w,3),
+            "ignored_no_heat_cycles":self.cascade.ignored_no_heat_cycles,
+            "last_cycle_result":self.cascade.last_cycle_result,
+            "last_completed_peak_model_w":self.cascade.last_completed_peak_w,
+            "response_strategy":self.model.strategy,"heat_evidence_threshold_w":HEAT_EVIDENCE_W,
+            "response_metrics_reported_grid":{k:round(v,3) for k,v in self.response_metrics.items()},
             "grid_export_w":round(export,2) if export is not None else None,
             "available_surplus_w":round(raw_surplus,2) if raw_surplus is not None else None,
             "reserve_w":round(reserve,2) if reserve is not None else None,
@@ -84,6 +94,8 @@ class ShadowCascade:
         rotated = False
         rotation_saved = False
         was_active=self.cascade.active
+        was_heated=self.cascade.cycle_heated
+        ignored_before=self.cascade.ignored_no_heat_cycles
         try:
             try:
                 config=ShadowConfig.from_options(getattr(manager.entry,"options",{}))
@@ -98,6 +110,7 @@ class ShadowCascade:
                 self.config=config
                 self.model=Model(config.caps)
                 self.energy={k:0. for k in self.energy}
+                self.response_metrics={k:0. for k in self.response_metrics}
                 self.last_log=None
             if self.storage_error:
                 self.interrupt()
@@ -151,21 +164,32 @@ class ShadowCascade:
                     target,rotated=self.cascade.step(surplus,config.caps,stamp,
                         self.model.confirmed_zero(),config.zero_wait_s,config.hysteresis_w)
                     power=self.model.step(target,mono)
+                    self.cascade.record_power(power,self.model.levels)
                     self.last_mono=mono
                     self.energy["observed_seconds"]+=dt
-                    for key,value in power_components(export,reserve,sum(power)).items():
+                    components=power_components(export,reserve,sum(power))
+                    for key,value in components.items():
                         self.energy[key.removesuffix("_w")+"_wh"]+=value*(dt/3600)
+                    for key in ("modeled_extra_import_w","modeled_reserve_consumption_w"):
+                        peak_key="peak_"+key
+                        self.response_metrics[peak_key]=max(self.response_metrics[peak_key],components[key])
+                    if components["modeled_extra_import_w"]>HEAT_EVIDENCE_W:
+                        self.response_metrics["seconds_modeled_extra_import_above_1w"]+=dt
                     if rotated:
                         # Commit before exposing the next lead. No write to
                         # calibration DB or live guard, even when interlocked.
                         await manager._db(manager.db.observer_event,wall,ROTATION_EVENT,
                             {"previous_lead":old_lead,"next_lead":self.cascade.lead,
                              "rotation_count":self.cascade.cycles,"mode":"shadow_model_only",
-                             "grid_export_w":export,"reserve_w":reserve,"usable_surplus_w":surplus})
+                             "grid_export_w":export,"reserve_w":reserve,"usable_surplus_w":surplus,
+                             "confirmed_peak_model_w":self.cascade.last_completed_peak_w,
+                             "heat_evidence_threshold_w":HEAT_EVIDENCE_W})
                         rotation_saved = True
                     status="active" if surplus>0 else "zero_wait" if self.cascade.active else "idle"
                     self._data(status,None,export,target,power,reserve)
             if (old_status!=self.status or old_reserve!=self.reserve_value or was_active!=self.cascade.active or rotated
+                    or was_heated!=self.cascade.cycle_heated
+                    or ignored_before!=self.cascade.ignored_no_heat_cycles
                     or self.last_log is None or mono-self.last_log>=60):
                 await manager._db(manager.db.observer_event,wall,SAMPLE_EVENT,
                     dict(self.summary,status=self.status))
