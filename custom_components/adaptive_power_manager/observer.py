@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from .const import PHASES, THRESHOLDS, STABILITY_SECONDS, HEARTBEAT_SECONDS
 from .telemetry import temperature_context
+from .drift import DriftMonitor
 
 
 def different(a, b):
@@ -32,6 +33,7 @@ class Observer:
     observed_report_advances: int = 0
     next_heartbeat: float = 0
     sample_count: int = 0
+    drift: DriftMonitor = field(default_factory=DriftMonitor)
 
     def process(self, readings, wall, mono):
         self.snapshots += 1
@@ -94,6 +96,7 @@ class Observer:
                     voltage_reported=v.reported if v else None,
                     **context,source_reports={k:r.reported for k,r in phase.items()}))
                 state.stored=values.copy()
+        diagnostics.extend(self.drift.process(readings,wall,mono))
         self.sample_count+=len(samples)
         electrical=[r for k,r in readings.items() if k not in ("bottom","top")]
         thermal=[r for k,r in readings.items() if k in ("bottom","top")]
@@ -101,10 +104,13 @@ class Observer:
         summary=dict(snapshots=self.snapshots, observed_report_advances=self.observed_report_advances,
                      electric_total=len(electrical),electric_fresh=sum(r.fresh for r in electrical),
                      thermal_total=len(thermal),thermal_fresh=sum(r.fresh for r in thermal),
-                     samples=self.sample_count)
+                     samples=self.sample_count, phase_drift=self.drift.data())
         if mono>=self.next_heartbeat:
             self.next_heartbeat=mono+HEARTBEAT_SECONDS
-            heartbeat=dict(ts=wall,**summary,
+            # Completed segments are already journaled; do not repeat them in idle heartbeats.
+            heartbeat_summary=dict(summary,phase_drift={p:{"status":d["status"],"current":d["current"]}
+                                   for p,d in summary["phase_drift"].items()})
+            heartbeat=dict(ts=wall,**heartbeat_summary,
                  temperature_status={k:{"status":readings[k].status,"age_s":readings[k].age}
                                      for k in ("bottom","top") if k in readings})
         return samples, diagnostics, heartbeat, summary
