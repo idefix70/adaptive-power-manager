@@ -179,11 +179,16 @@ class ShadowOptionsFlow(config_entries.OptionsFlow):
                 if profile.grid_entity and (profile.grid_entity in self.config_entry.data["entities"].values()
                         or self.hass.states.get(profile.grid_entity) is None):
                     errors["grid_entity"]="invalid_grid_source"
+                if profile.enabled and not profile.reserve_entity:
+                    errors["reserve_entity"]="reserve_required"
+                elif profile.enabled and self.hass.states.get(profile.reserve_entity) is None:
+                    errors["reserve_entity"]="reserve_missing"
             except (ValueError,TypeError):
                 errors["base"]="invalid_shadow_options"
             if not errors:
                 data=dict(old,**user_input)
                 data["grid_entity"]=user_input.get("grid_entity") or ""
+                data["reserve_entity"]=user_input.get("reserve_entity") or ""
                 return self.async_create_entry(title="",data=data)
         schema={
             vol.Required("shadow_enabled",default=supplied.get("shadow_enabled",False)):bool,
@@ -199,6 +204,9 @@ class ShadowOptionsFlow(config_entries.OptionsFlow):
         entity=supplied.get("grid_entity")
         schema[vol.Optional("grid_entity",default=entity) if entity else vol.Optional("grid_entity")]=(
             selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")))
+        helper=supplied.get("reserve_entity")
+        schema[vol.Optional("reserve_entity",default=helper) if helper else vol.Optional("reserve_entity")]=(
+            selector.EntitySelector(selector.EntitySelectorConfig(domain="input_number")))
         for p in PHASES:
             key=f"virtual_cap_w{p}"
             schema[vol.Required(key,default=supplied.get(key,DEFAULT_CAPS[p-1]))]=(
