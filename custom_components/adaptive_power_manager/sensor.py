@@ -23,7 +23,7 @@ ENUMS={
 
 ENUMS.update({f"drift_l{p}":list(STATES) for p in PHASES})
 
-ANALYSES={"drift_history": "history", "drift_model": "simulation"}
+ANALYSES={"drift_history": "history", "drift_model": "simulation", "virtual_feedback": "feedback"}
 ENUMS.update({k:list(ANALYSIS_STATES) for k in ANALYSES})
 
 class APMSensor(APMEntity,SensorEntity):
@@ -52,7 +52,9 @@ class APMSensor(APMEntity,SensorEntity):
         data=self.coordinator.data or {}
         if self._key in ANALYSES:
             info=data.get("drift_analysis",{}).get(ANALYSES[self._key],{})
-            return dict(info,diagnostic_only=True,eligible_for_live_curve=False)
+            return dict(info,diagnostic_only=True,eligible_for_live_curve=False,
+                        **({"eligible_for_live_control":False,"mode":"synthetic_only"}
+                           if self._key=="virtual_feedback" else {}))
         if self._key.startswith("drift_l"):
             drift=data.get("phase_drift",{}).get(self._key[-1],{})
             return {"current":drift.get("current"),"last_segment":drift.get("last_segment"),
