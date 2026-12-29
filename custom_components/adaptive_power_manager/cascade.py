@@ -34,6 +34,7 @@ class ShadowConfig:
     zero_wait_s: int = DEFAULT_ZERO_WAIT_S
     hysteresis_w: float = DEFAULT_HYSTERESIS_W
     reserve_entity: str = ""
+    import_entity: str = ""
 
     @classmethod
     def from_options(cls, options):
@@ -44,11 +45,16 @@ class ShadowConfig:
         entity = options.get("grid_entity") or ""
         sign = options.get("grid_sign", "unconfigured")
         reserve_entity = options.get("reserve_entity") or ""
+        import_entity = options.get("grid_import_entity") or ""
         if (any(v is None or not 1 <= v <= 100000 for v in caps)
                 or wait is None or not 0 <= wait <= 600 or int(wait) != wait
                 or hysteresis is None or not 0 <= hysteresis <= 500
                 or not isinstance(entity, str)
                 or (entity and not entity.startswith("sensor."))
+                or not isinstance(import_entity,str)
+                or (import_entity and (not import_entity.startswith("sensor.")
+                    or not import_entity.split(".",1)[1] or import_entity==entity
+                    or not entity or sign!="export_positive"))
                 or not isinstance(reserve_entity,str)
                 or (reserve_entity and (not reserve_entity.startswith("input_number.")
                                         or not reserve_entity.split(".",1)[1]))
@@ -57,17 +63,19 @@ class ShadowConfig:
             raise ValueError("invalid shadow options")
         # Legacy enabled options lacking a helper are accepted for migration;
         # the shadow runner explicitly pauses, never assuming a zero reserve.
-        return cls(enabled,entity,sign,caps,int(wait),hysteresis,reserve_entity)
+        return cls(enabled,entity,sign,caps,int(wait),hysteresis,reserve_entity,import_entity)
 
 
 def grid_export(raw, unit, reported, now, first_after, sign):
     """Signed actual export in W (negative = import). Never replace missing by 0."""
     value, stamp = number(raw), number(reported)
-    if (value is None or stamp is None or stamp <= first_after
+    if (isinstance(raw,bool) or value is None or stamp is None or stamp <= first_after
             or stamp > now + 2 or now-stamp > MAX_GRID_AGE_S
             or sign not in ("export_positive", "export_negative")):
         return None
-    unit = (unit or "").strip().casefold()
+    if not isinstance(unit,str):
+        return None
+    unit = unit.strip().casefold()
     if unit == "kw":
         value *= 1000
     elif unit != "w":
