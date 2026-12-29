@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 import math
+from .grid_source import PairProgress
 from .cascade import (Cascade, Model, ZERO, BASELINE_RESPONSE, FAST_RESPONSE,
                       MAX_GRID_AGE_S, HEAT_EVIDENCE_W, number, usable_surplus,
                       power_components)
@@ -29,6 +30,7 @@ class ReplayOptions:
     hours: int = 24
     offset_hours: int = 0
     hold_s: int = MAX_GRID_AGE_S
+    scan_days: int = 7
 
     @classmethod
     def from_options(cls, options):
@@ -37,6 +39,7 @@ class ReplayOptions:
             ("history_hours",24,1,MAX_HOURS),
             ("history_offset_hours",0,0,MAX_OFFSET_HOURS),
             ("history_hold_s",MAX_GRID_AGE_S,1,MAX_HOLD_S),
+            ("history_scan_days",7,1,10),
         ):
             raw=options.get(key,default)
             n=number(raw)
@@ -95,7 +98,7 @@ def read_chunk(history,hass,entity,start,end):
     return result
 
 
-async def recorder_records(hass,entity,start,end,is_closing=lambda:False):
+async def recorder_records(hass,entity,start,end,is_closing=lambda:False,chunk_seconds=3600):
     """Lazy HA imports: Recorder can be absent, disabled or unavailable.
     Bounded hourly queries on its executor, calculation on HA's general
     executor. Never read or modify Recorder SQL files directly.
@@ -106,12 +109,12 @@ async def recorder_records(hass,entity,start,end,is_closing=lambda:False):
     except (ImportError,KeyError,AttributeError) as exc:
         raise HistoryError("recorder_unavailable") from exc
     rows=[]
-    for begin in range(start,end,3600):
+    for begin in range(start,end,chunk_seconds):
         if is_closing():
             raise HistoryError("history_cancelled")
         try:
             chunk=await recorder.async_add_executor_job(
-                partial(read_chunk,history,hass,entity,begin,min(begin+3600,end)))
+                partial(read_chunk,history,hass,entity,begin,min(begin+chunk_seconds,end)))
         except HistoryError:
             raise
         except Exception as exc:
@@ -120,6 +123,150 @@ async def recorder_records(hass,entity,start,end,is_closing=lambda:False):
             raise HistoryError("history_record_limit")
         rows.extend(chunk)
     return rows
+
+
+@dataclass(frozen=True,slots=True)
+class Frame:
+    t: int
+    net: float | None
+    age_stamp: float | None
+    progress_stamp: float | None
+    segment: int
+    quality: str
+    feed_in: float | None
+    import_w: float | None
+    historical_net: float | None = None
+    fictional_pv_w: float = 0.
+
+
+@dataclass
+class Reference:
+    start: int
+    end: int
+    frames: list
+    metadata: dict
+
+
+def normalized_records(records,start,end,sign,nonnegative=False):
+    if len(records)>MAX_RECORDS:
+        raise ValueError("too many history records")
+    values={}
+    invalid=duplicates=0
+    for ts,raw,unit in records:
+        ts=number(ts)
+        if ts is None or not start<=ts<end:
+            continue
+        v=export_value(raw,unit,sign)
+        if nonnegative and v is not None and v<0:
+            v=None
+        invalid+=v is None
+        duplicates+=ts in values
+        values[ts]=v
+    return sorted(values.items()),invalid,duplicates
+
+
+class ChannelCursor:
+    """One historical state stream. Unchanged values aren't fresh reports."""
+    def __init__(self,events,hold_s):
+        self.events=events
+        self.hold_s=hold_s
+        self.idx=0
+        self.stamp=self.value=None
+        self.covered=0
+
+    def at(self,t):
+        discontinuity=False
+        while self.idx<len(self.events) and self.events[self.idx][0]<=t:
+            stamp,value=self.events[self.idx];self.idx+=1
+            if self.stamp is not None and (stamp-self.stamp>self.hold_s
+                    or self.value is None or value is None):
+                discontinuity=True
+            self.stamp,self.value=stamp,value
+        recent=self.stamp is not None and t-self.stamp<self.hold_s
+        quality="gap" if not recent else "invalid" if self.value is None else "valid"
+        self.covered+=quality=="valid"
+        return self.value if quality=="valid" else None,self.stamp,quality,discontinuity
+
+
+def build_reference(records,start,end,config,opts,import_records=None):
+    """Align independent Recorder channels causally, without extending either
+    one's valid hold when the other reports. All reference frames are 1 s;
+    missing/invalid values and subsecond discontinuities break segments.
+    """
+    if (type(start) is not int or type(end) is not int or not 0<end-start<=MAX_HOURS*3600
+            or not 1<=opts.hold_s<=MAX_HOLD_S or config.sign not in ("export_positive","export_negative")):
+        raise ValueError("invalid reference inputs")
+    split=bool(config.import_entity)
+    if split and config.sign!="export_positive":
+        raise ValueError("split sensors require positive directional values")
+    a,ai,ad=normalized_records(records,start,end,config.sign,split)
+    b,bi,bd=normalized_records(import_records or [],start,end,"export_positive",True) if split else ([],0,0)
+    ca=ChannelCursor(a,opts.hold_s)
+    cb=ChannelCursor(b,opts.hold_s) if split else None
+    frames=[]
+    progress=PairProgress()
+    previous_valid=False
+    segments=discontinuities=0
+    for t in range(start,end):
+        value,at,aq,disc=ca.at(t)
+        if split:
+            imported,bt,bq,bdisc=cb.at(t)
+            disc=disc or bdisc
+            quality="valid" if aq==bq=="valid" else "invalid" if "invalid" in (aq,bq) else "gap"
+            net=value-imported if quality=="valid" else None
+            feed_in=value
+            stamps=(at,bt)
+        else:
+            quality=aq
+            net=value
+            imported=max(0.,net*-1) if net is not None else None
+            feed_in=max(0.,net) if net is not None else None
+            stamps=(at,)
+        valid=quality=="valid"
+        if previous_valid and disc:
+            discontinuities+=1
+            previous_valid=False
+            progress.reset()
+        if not valid:
+            progress.reset()
+            frame=Frame(t,None,None,None,0,quality,feed_in,imported)
+        else:
+            if not previous_valid:
+                segments+=1
+                progress.reset()
+            paired_stamp=progress.update(stamps)
+            frame=Frame(t,net,min(stamps),paired_stamp,segments,quality,feed_in,imported,net)
+        previous_valid=valid
+        frames.append(frame)
+    metadata={"history_records":len(a)+len(b),"invalid_records":ai+bi,"duplicate_records":ad+bd,
+              "segments":segments,"record_discontinuities":discontinuities,
+              "grid_source_mode":"split_export_import" if split else "single_signed",
+              "export_or_signed_records":len(a),"export_or_signed_covered_seconds":ca.covered,
+              "import_records":len(b) if split else None,
+              "import_covered_seconds":cb.covered if split else None,
+              "export_or_signed_invalid_records":ai,"import_invalid_records":bi if split else None}
+    return Reference(start,end,frames,metadata)
+
+
+def reference_metrics(ref,reserve):
+    covered=[f for f in ref.frames if f.net is not None]
+    secs=len(covered)
+    duration=ref.end-ref.start
+    return {**ref.metadata,"period_start_utc":utc(ref.start).isoformat(),
+        "period_end_utc":utc(ref.end).isoformat(),
+        "requested_seconds":duration,"covered_seconds":secs,
+        "coverage_pct":round(100*secs/duration,3),"excluded_seconds":duration-secs,
+        "gap_or_unrecorded_seconds":sum(f.quality=="gap" for f in ref.frames),
+        "invalid_state_seconds":sum(f.quality=="invalid" for f in ref.frames),
+        "reference_positive_seconds":sum(f.net>0 for f in covered),
+        "reference_negative_seconds":sum(f.net<0 for f in covered),
+        "reference_zero_seconds":sum(f.net==0 for f in covered),
+        "above_current_reserve_seconds":sum(f.net>reserve for f in covered),
+        "min_reference_export_w":min((f.net for f in covered),default=None),
+        "max_reference_export_w":max((f.net for f in covered),default=None),
+        "reference_net_import_wh":round(sum(max(0.,-f.net) for f in covered)/3600,5),
+        "reference_net_export_wh":round(sum(max(0.,f.net) for f in covered)/3600,5),
+        "reference_usable_surplus_wh":round(sum(max(0.,f.net-reserve) for f in covered)/3600,5)}
 
 
 @dataclass
@@ -158,7 +305,7 @@ class Variant:
         self.cascade.interrupt()
         self.model.off()
 
-    def tick(self,t,actual,reported,stamp):
+    def tick(self,t,actual,reported,stamp,progress_stamp=None):
         if reported is None or stamp is None or t-stamp>=self.hold_s:
             self.no_input_seconds+=1
             if self.cascade.active:
@@ -167,7 +314,8 @@ class Variant:
             target,rotated=ZERO,False
         else:
             target,rotated=self.cascade.step(usable_surplus(reported,self.reserve),
-                self.caps,stamp,self.model.confirmed_zero(),self.wait,self.hysteresis)
+                self.caps,progress_stamp if progress_stamp is not None else stamp,
+                self.model.confirmed_zero(),self.wait,self.hysteresis)
         # Missing delayed input whilst reference is valid: model commands zero,
         # still count its fictional residual power, unlike unknown reference gaps.
         power=self.model.step(target,t)
@@ -205,33 +353,20 @@ class Variant:
                 "unfinished_cycle":self.cascade.active,"next_lead":self.cascade.lead}
 
 
-def replay(records,start,end,config,reserve,opts,lead=1):
-    """At each integer second use only preceding historical records.
+def replay(records,start,end,config,reserve,opts,lead=1,import_records=None):
+    """Replay the common covered reference; no control or curve eligibility."""
+    ref=build_reference(records,start,end,config,opts,import_records)
+    return replay_reference(ref,config,reserve,opts,lead)
 
-    All variants share the same reference seconds and modeled plant. Holding a
-    recorded value is an assumption, not true report freshness. Unknown
-    reference gaps interrupt every variant and are excluded from energy;
-    nothing is claimed about heat or import during gaps or after the window.
+
+def replay_reference(ref,config,reserve,opts,lead=1,synthetic_profile=None):
+    """Causal one-second reference and optional delayed sample. Every variant
+    uses the same reference seconds and modeled plant. Neither coverage nor
+    controller updates infer true device report freshness from history.
     """
-    if (type(start) is not int or type(end) is not int or not 0<end-start<=MAX_HOURS*3600
-            or not 1<=opts.hold_s<=MAX_HOLD_S or len(records)>MAX_RECORDS
-            or lead not in (1,2,3) or number(reserve) is None or not 0<=reserve<=MAX_RESERVE_W
-            or config.sign not in ("export_positive","export_negative")):
+    if (lead not in (1,2,3) or number(reserve) is None or not 0<=reserve<=MAX_RESERVE_W):
         raise ValueError("invalid replay inputs")
-    values={}
-    invalid_records=0
-    duplicate_records=0
-    for ts,raw,unit in records:
-        if number(ts) is None or not start<=ts<end:
-            continue
-        if ts in values:
-            duplicate_records+=1
-        v=export_value(raw,unit,config.sign)
-        invalid_records+=v is None
-        values[ts]=v
-    events=sorted(values.items())
-    # No resort to current or live reserve history. All variants use explicitly
-    # frozen counterfactual settings, including the zero-reserve comparison.
+    start,end=ref.start,ref.end
     high=min(MAX_RESERVE_W,reserve+max(50.,reserve))
     specs=[("baseline",reserve,BASELINE_RESPONSE,1,0),
            ("fast",reserve,FAST_RESPONSE,1,0),
@@ -242,114 +377,74 @@ def replay(records,start,end,config,reserve,opts,lead=1):
     if high>reserve:
         specs.append(("fast_higher_reserve",high,FAST_RESPONSE,1,0))
     variants=[Variant(*s,config.caps,lead,config.zero_wait_s,config.hysteresis_w,opts.hold_s) for s in specs]
-    # At t, replay recorded history as of t. For the delayed controller,
-    # use a separate cursor at the delayed, sampled time; no look-ahead.
-    idx=0
-    delayed_idx=0
-    stamp=delayed_stamp=None
-    actual=delayed=None
-    valid_seconds=0
-    usable_seconds=0
-    exact_zero_seconds=0
-    positive_seconds=0
-    negative_seconds=0
-    unknown_seconds=0
-    segments=0
-    invalid_seconds=0
-    gap_seconds=0
-    min_grid=max_grid=None
-    last_valid=False
-    segment_start_stamp=None
-    raw_discontinuities=0
     trace=[]
     stride=max(1,math.ceil((end-start)/TRACE_POINTS))
-    for t in range(start,end):
-        while idx<len(events) and events[idx][0]<=t:
-            new_stamp,new_value=events[idx];idx+=1
-            if (last_valid and stamp is not None and
-                    (new_stamp-stamp>opts.hold_s or actual is None or new_value is None)):
-                # Also invalidate cycle evidence for an invalid/sub-second gap
-                # between replay ticks, even when the next tick is covered.
+    last_segment=0
+    for i,frame in enumerate(ref.frames):
+        t=frame.t
+        if frame.net is None:
+            if last_segment:
                 for v in variants:
                     v.gap()
-                last_valid=False
-                raw_discontinuities+=1
-            stamp,actual=new_stamp,new_value
-        # Delaying the recorded change stream by 4 s, additionally sampled
-        # every 2 s. The evaluator's reference stays identical for all variants.
-        delayed_time=start+((t-start-4)//2)*2
-        while delayed_idx<len(events) and events[delayed_idx][0]<=delayed_time:
-            delayed_stamp,delayed=events[delayed_idx];delayed_idx+=1
-        valid=stamp is not None and t-stamp<opts.hold_s and actual is not None
-        if not valid:
-            unknown_seconds+=1
-            if stamp is not None and t-stamp<opts.hold_s and actual is None:
-                invalid_seconds+=1
-            else:
-                gap_seconds+=1
-            if last_valid:
-                for v in variants:
-                    v.gap()
-            last_valid=False
-            if (t-start)%stride==0:
+            last_segment=0
+            if i%stride==0:
                 trace.append({"ts":t,"reference_export_w":None,"variants":None})
             continue
-        if not last_valid:
-            segments+=1
-            segment_start_stamp=stamp
-        last_valid=True
-        valid_seconds+=1
-        usable_seconds+=actual>reserve
-        exact_zero_seconds+=actual==0
-        positive_seconds+=actual>0
-        negative_seconds+=actual<0
-        min_grid=actual if min_grid is None else min(min_grid,actual)
-        max_grid=actual if max_grid is None else max(max_grid,actual)
+        if last_segment and last_segment!=frame.segment:
+            for v in variants:
+                v.gap()
+        last_segment=frame.segment
+        # The delayed controller sees only preceding *reference* frames,
+        # not future values or samples preceding an unknown segment.
+        delayed_i=((i-4)//2)*2
+        delayed=ref.frames[delayed_i] if delayed_i>=0 else None
         output={}
         for v in variants:
-            value,st=(delayed,delayed_stamp) if v.delay else (actual,stamp)
-            # Do not resume a stale held delayed input from before a reference
-            # gap. Its report timestamp must fall in the current valid segment.
-            if st is None or st<segment_start_stamp:
-                value=None
-            result=v.tick(t,actual,value,st)
-            if (t-start)%stride==0:
+            source=delayed if v.delay else frame
+            if source is None or source.segment!=frame.segment or source.net is None:
+                result=v.tick(t,frame.net,None,None)
+            else:
+                result=v.tick(t,frame.net,source.net,source.age_stamp,source.progress_stamp)
+            if i%stride==0:
                 output[v.name]=result
-        if (t-start)%stride==0:
-            trace.append({"ts":t,"reference_export_w":actual,"reference_record_age_s":round(t-stamp,3),
-                          "variants":output})
+        if i%stride==0:
+            details={"ts":t,"reference_export_w":frame.net,
+                     "reference_record_age_s":round(t-frame.age_stamp,3),
+                     "feed_in_w":frame.feed_in,"import_w":frame.import_w,"variants":output}
+            if synthetic_profile:
+                details.update(historical_net_export_w=frame.historical_net,
+                               fictional_additional_pv_w=frame.fictional_pv_w)
+            trace.append(details)
     results={v.name:v.summary() for v in variants}
-    duration=end-start
-    status="no_data" if not valid_seconds else "limited" if unknown_seconds or not usable_seconds else "completed"
+    metrics=reference_metrics(ref,reserve)
+    valid_seconds=metrics["covered_seconds"]
+    usable_seconds=metrics["above_current_reserve_seconds"]
+    for row in results.values():
+        row["modeled_total_net_import_wh"]=round(metrics["reference_net_import_wh"]+row["modeled_extra_import_wh"],5)
+    status="no_data" if not valid_seconds else "limited" if metrics["excluded_seconds"] or not usable_seconds else "completed"
     reason="no_usable_history" if not valid_seconds else "no_usable_surplus" if not usable_seconds else (
-        "incomplete_coverage" if unknown_seconds else None)
+        "incomplete_coverage" if metrics["excluded_seconds"] else None)
     comparison={}
     for name,a,b in (("normal","baseline","fast"),("delayed","baseline_delayed","fast_delayed")):
         comparison[name]={"modeled_extra_import_reduction_wh":round(
             results[a]["modeled_extra_import_wh"]-results[b]["modeled_extra_import_wh"],5),
             "modeled_usable_capture_change_wh":round(
             results[b]["modeled_usable_capture_wh"]-results[a]["modeled_usable_capture_wh"],5)}
-    summary={"period_start_utc":utc(start).isoformat(),"period_end_utc":utc(end).isoformat(),
-        "requested_seconds":duration,"covered_seconds":valid_seconds,
-        "coverage_pct":round(100*valid_seconds/duration,3),"excluded_seconds":unknown_seconds,
-        "gap_or_unrecorded_seconds":gap_seconds,"invalid_state_seconds":invalid_seconds,
-        "segments":segments,"record_discontinuities":raw_discontinuities,"history_records":len(events),"invalid_records":invalid_records,
-        "duplicate_records":duplicate_records,"max_assumed_hold_s":opts.hold_s,
-        "reference_positive_seconds":positive_seconds,"reference_negative_seconds":negative_seconds,
-        "reference_zero_seconds":exact_zero_seconds,"above_current_reserve_seconds":usable_seconds,
-        "min_reference_export_w":min_grid,"max_reference_export_w":max_grid,"current_reserve_w":reserve,
-        "initial_virtual_lead":lead,"grid_sign":config.sign,"source":"recorder_full_state_history",
-        "virtual_caps_w":list(config.caps),
+    summary={**metrics,"max_assumed_hold_s":opts.hold_s,"current_reserve_w":reserve,
+        "initial_virtual_lead":lead,"grid_sign":config.sign,
+        "source":"synthetic_overlay_on_recorder_reference" if synthetic_profile else "recorder_full_state_history",
+        "synthetic_profile":synthetic_profile,"virtual_caps_w":list(config.caps),
         "zero_wait_s":config.zero_wait_s,"hysteresis_w":config.hysteresis_w,
         "status_reason":reason,"variants":results,"comparison":comparison}
-    return {"schema":1,"status":status,"mode":"historical_grid_replay","diagnostic_only":True,
-            "eligible_for_live_control":False,"eligible_for_live_curve":False,"summary":summary,
+    return {"schema":2,"status":status,"mode":"synthetic_history_overlay" if synthetic_profile else "historical_grid_replay",
+            "diagnostic_only":True,"eligible_for_live_control":False,"eligible_for_live_curve":False,"summary":summary,
             "assumptions":["recorded net exchange includes historical household/heater loads",
                 "additional fictional heating only; no reconstruction of unrestricted PV generation",
                 "one-second causal hold of Recorder states, not proof of actual report freshness",
+                "split channels must both be covered; paired progress advances only after both recorded timestamps advance",
                 "unknown reference seconds and tails outside the window excluded; models reset at gaps",
                 "nominal fictional plants; matched reference, frozen settings and no actual thermal model",
-                "added delay is a stress assumption, not measured network latency"],
+                "added delay is a stress assumption, not measured network latency",
+                "synthetic overlay, if selected, adds fictional PV power to covered historical net exchange, not measured generation"],
             "trace_interval_s":stride,"trace":trace,
             "rotation_details":{v.name:v.rotations for v in variants}}
-
