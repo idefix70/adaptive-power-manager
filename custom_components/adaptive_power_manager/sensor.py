@@ -24,7 +24,7 @@ ENUMS={
 
 ENUMS.update({f"drift_l{p}":list(STATES) for p in PHASES})
 
-ANALYSES={"drift_history": "history", "drift_model": "simulation", "virtual_feedback": "feedback", "virtual_cascade": "cascade", "grid_history": "grid_history", "grid_search": "grid_search"}
+ANALYSES={"drift_history": "history", "drift_model": "simulation", "virtual_feedback": "feedback", "virtual_cascade": "cascade", "grid_history": "grid_history", "grid_search": "grid_search", "optimization": "optimization"}
 ENUMS.update({k:list(ANALYSIS_STATES) for k in ANALYSES})
 
 class APMSensor(APMEntity,SensorEntity):
@@ -53,9 +53,10 @@ class APMSensor(APMEntity,SensorEntity):
         data=self.coordinator.data or {}
         if self._key in ANALYSES:
             info=data.get("drift_analysis",{}).get(ANALYSES[self._key],{})
-            if self._key in ("grid_history","grid_search"):
+            if self._key in ("grid_history","grid_search","optimization"):
                 return dict(info,diagnostic_only=True,eligible_for_live_curve=False,
-                            eligible_for_live_control=False,mode="historical_grid_search" if self._key=="grid_search" else "historical_grid_replay")
+                            eligible_for_live_control=False,mode={"grid_search":"historical_grid_search","grid_history":"historical_grid_replay",
+                                  "optimization":"virtual_strategy_optimization"}[self._key])
             return dict(info,diagnostic_only=True,eligible_for_live_curve=False,
                         **({"eligible_for_live_control":False,"mode":"synthetic_only"}
                            if self._key in ("virtual_feedback","virtual_cascade") else {}))
