@@ -4,8 +4,10 @@ from __future__ import annotations
 import math
 import voluptuous as vol
 from homeassistant import config_entries
+from homeassistant.core import callback
 from homeassistant.helpers import selector
 from .live_config import LiveProfile, CONFIRMATIONS, LIMIT_KEYS
+from .cascade import ShadowConfig, DEFAULT_CAPS, DEFAULT_ZERO_WAIT_S, DEFAULT_HYSTERESIS_W
 from .const import (DOMAIN, NAME, PHASES, REQUIRED_PHASE, OPTIONAL_PHASE, DEFAULT_TEMP_LIMIT,
                     DEFAULT_TEMP_MARGIN, DEFAULT_TEMPERATURE_MAX_AGE, MIN_TEMPERATURE_MAX_AGE,
                     MAX_TEMPERATURE_MAX_AGE, DEFAULT_CALIBRATION_ERROR_W,
@@ -20,6 +22,11 @@ class AdaptivePowerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._settings={}
         self._reconfigure=False
         self._pending_data={}
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        return ShadowOptionsFlow()
 
     async def async_step_user(self,user_input=None):
         if self._async_current_entries():
@@ -157,3 +164,43 @@ class AdaptivePowerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             marker=vol.Required(key,default=supplied[key]) if key in supplied else vol.Required(key)
             schema[marker]=vol.All(vol.Coerce(int),vol.Range(min=1,max=maximum))
         return self.async_show_form(step_id="live_setup",data_schema=vol.Schema(schema),errors=errors)
+
+class ShadowOptionsFlow(config_entries.OptionsFlow):
+    """Separate virtual-only options. No reload or changes to the live profile:
+    the manager reads options on its next observer tick.
+    """
+    async def async_step_init(self,user_input=None):
+        errors={}
+        old=dict(self.config_entry.options)
+        supplied=old if user_input is None else user_input
+        if user_input is not None:
+            try:
+                profile=ShadowConfig.from_options(user_input)
+                if profile.grid_entity and (profile.grid_entity in self.config_entry.data["entities"].values()
+                        or self.hass.states.get(profile.grid_entity) is None):
+                    errors["grid_entity"]="invalid_grid_source"
+            except (ValueError,TypeError):
+                errors["base"]="invalid_shadow_options"
+            if not errors:
+                data=dict(old,**user_input)
+                data["grid_entity"]=user_input.get("grid_entity") or ""
+                return self.async_create_entry(title="",data=data)
+        schema={
+            vol.Required("shadow_enabled",default=supplied.get("shadow_enabled",False)):bool,
+            vol.Required("grid_sign",default=supplied.get("grid_sign","unconfigured")):
+                vol.In({"unconfigured":"Not selected / Nicht gewählt",
+                        "export_positive":"Export / Einspeisung: +",
+                        "export_negative":"Export / Einspeisung: −"}),
+            vol.Required("zero_wait_s",default=supplied.get("zero_wait_s",DEFAULT_ZERO_WAIT_S)):
+                vol.All(vol.Coerce(int),vol.Range(min=0,max=600)),
+            vol.Required("cascade_hysteresis_w",default=supplied.get("cascade_hysteresis_w",DEFAULT_HYSTERESIS_W)):
+                vol.All(vol.Coerce(float),vol.Range(min=0,max=500)),
+        }
+        entity=supplied.get("grid_entity")
+        schema[vol.Optional("grid_entity",default=entity) if entity else vol.Optional("grid_entity")]=(
+            selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")))
+        for p in PHASES:
+            key=f"virtual_cap_w{p}"
+            schema[vol.Required(key,default=supplied.get(key,DEFAULT_CAPS[p-1]))]=(
+                vol.All(vol.Coerce(float),vol.Range(min=1,max=100000)))
+        return self.async_show_form(step_id="init",data_schema=vol.Schema(schema),errors=errors)
