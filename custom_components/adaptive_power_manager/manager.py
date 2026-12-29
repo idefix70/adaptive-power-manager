@@ -15,6 +15,7 @@ from .const import (DOMAIN, POLL_SECONDS, LIVE_CALIBRATION_SUPPORTED, VERSION,
                     ELECTRIC_MAX_AGE)
 from .database import Database
 from .observer import Observer
+from .drift import DriftMonitor
 from .telemetry import reading, preflight
 from .calibration import CalibrationPlanner
 from .calibration_runner import VirtualCalibrationRunner, VirtualFault, VirtualAbort, SCENARIOS
@@ -31,7 +32,6 @@ class Manager(DataUpdateCoordinator):
         # Preserve on update/reinstall; isolate datasets if channel mapping changes.
         fingerprint=hashlib.sha256(json.dumps(self.mapping,sort_keys=True).encode()).hexdigest()[:16]
         self.db=Database(hass.config.path(DOMAIN,fingerprint))
-        self.observer=Observer()
         self.boot_wall=time.time()
         self.limit=float(entry.data["temperature_limit_c"])
         self.margin=float(entry.data["temperature_margin_c"])
@@ -39,6 +39,7 @@ class Manager(DataUpdateCoordinator):
         self.temperature_max_age=int(entry.data.get("temperature_max_age_s",DEFAULT_TEMPERATURE_MAX_AGE))
         self.calibration_error_w=float(entry.data.get("calibration_error_w",DEFAULT_CALIBRATION_ERROR_W))
         self.adaptive_measurement=entry.data.get("adaptive_measurement",True) is True
+        self.observer=Observer(drift=DriftMonitor(self.calibration_error_w))
         self._poll_lock=asyncio.Lock()
         self._db_lock=asyncio.Lock()
         self._pending=None
@@ -300,5 +301,8 @@ class Manager(DataUpdateCoordinator):
             try:
                 await self._flush_pending()
                 await self._db(self.db.observer_event,time.time(),"shutdown",{"version":VERSION})
+                events=self.observer.drift.finish_all(time.time(),"observer_shutdown")
+                if events:
+                    await self._db(self.db.observe,[],events,None)
             except Exception:
                 _LOGGER.exception("Unable to persist observer shutdown")
