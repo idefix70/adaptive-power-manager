@@ -362,6 +362,30 @@
           "no_data": "No usable data",
           "failed": "Simulation failed"
         }
+      },
+      "virtual_cascade": {
+        "name": "Cascade control simulation",
+        "state": {
+          "idle": "Idle",
+          "running": "Simulation running",
+          "completed": "Simulation complete",
+          "limited": "Limited analysis",
+          "no_data": "No usable data",
+          "failed": "Simulation failed"
+        }
+      },
+      "shadow_cascade": {
+        "name": "PV cascade shadow mode",
+        "state": {
+          "disabled": "Disabled",
+          "waiting_for_data": "Waiting for valid grid power",
+          "blocked": "Paused – plant or telemetry",
+          "active": "Virtually active",
+          "zero_wait": "Waiting for confirmed zero",
+          "idle": "No surplus",
+          "storage_error": "Storage error – paused",
+          "config_error": "Invalid settings"
+        }
       }
     },
     "button": {
@@ -397,7 +421,32 @@
       },
       "virtual_feedback_start": {
         "name": "Test virtual power feedback (all phases)"
+      },
+      "virtual_cascade_start": {
+        "name": "Simulate rotating cascade (all phases)"
       }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Virtual PV cascade control",
+        "description": "Simulation only. Maximum powers are model assumptions, not verified hardware limits. Verify the grid export sign. Live configuration is not changed.",
+        "data": {
+          "shadow_enabled": "Enable PV shadow mode (read-only)",
+          "grid_sign": "Sign of grid export",
+          "zero_wait_s": "Confirmed zero wait (s)",
+          "cascade_hysteresis_w": "Additional phase activation margin (W)",
+          "grid_entity": "Net power at grid connection (W or kW, optional)",
+          "virtual_cap_w1": "Assumed virtual maximum power L1 (W)",
+          "virtual_cap_w2": "Assumed virtual maximum power L2 (W)",
+          "virtual_cap_w3": "Assumed virtual maximum power L3 (W)"
+        }
+      }
+    },
+    "error": {
+      "invalid_shadow_options": "Select a grid sensor and sign and enter valid values before enabling.",
+      "invalid_grid_source": "Grid sensor is missing or already assigned to a heater channel."
     }
   }
 }
