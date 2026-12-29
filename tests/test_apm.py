@@ -450,6 +450,11 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         result=self.manager.data["drift_analysis"]["feedback"]
         self.assertEqual(result["status"],"completed")
         self.assertTrue(result["summary"]["fault_tests_passed"])
+        self.assertTrue(await self.manager.run_drift_analysis("cascade"))
+        cascade=self.manager.data["drift_analysis"]["cascade"]
+        self.assertEqual(cascade["status"],"completed")
+        self.assertEqual(cascade["summary"]["start_sequence"],[1,2,3,1])
+        self.assertEqual(self.manager.shadow.cascade.lead,1)
         self.assertEqual(self.manager.live.data(),before)
         with sqlite3.connect(self.manager.db.calibration) as con:
             self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
@@ -457,12 +462,60 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with sqlite3.connect(self.manager.db.observer) as con:
             reports={k:json.loads(v) for k,v in con.execute(
                 "select event_type,details_json from observer_runs where event_type in "
-                "('historical_drift_analysis','virtual_drift_analysis','virtual_feedback_test')")}
+                "('historical_drift_analysis','virtual_drift_analysis','virtual_feedback_test','virtual_cascade_test')")}
             self.assertEqual(reports["historical_drift_analysis"]["status"],"no_data")
             self.assertFalse(reports["virtual_drift_analysis"]["eligible_for_live_curve"])
             self.assertFalse(reports["virtual_feedback_test"]["eligible_for_live_control"])
             self.assertFalse(reports["virtual_feedback_test"]["eligible_for_live_curve"])
             self.assertEqual(reports["virtual_feedback_test"]["mode"],"synthetic_only")
+            self.assertFalse(reports["virtual_cascade_test"]["eligible_for_live_control"])
+            self.assertEqual(reports["virtual_cascade_test"]["summary"]["next_lead"],2)
+    async def test_shadow_round_robin_persists_and_never_acts(self):
+        from adaptive_power_manager.shadow import restore_rotation, ShadowCascade
+        from adaptive_power_manager.telemetry import preflight
+        from adaptive_power_manager.cascade import ROTATION_EVENT
+        before=self.manager.live.data().copy()
+        self.entry.options={"shadow_enabled":True,"grid_entity":"sensor.grid_power",
+                            "grid_sign":"export_negative","zero_wait_s":2}
+        base=time.time()+1
+        async def tick(t,grid,heater=0,stamp=None):
+            wall=base+t
+            rd=readings(wall,{"slp1":heater})
+            self.manager._preflight,_=preflight(rd,95,2)
+            self.manager._status="monitoring"
+            self.hass.states["sensor.grid_power"]=types.SimpleNamespace(
+                state=str(grid),attributes={"unit_of_measurement":"W"},
+                last_reported=datetime.fromtimestamp(wall if stamp is None else stamp,timezone.utc))
+            await self.manager.shadow.update(self.manager,rd,wall,float(t))
+            return self.manager.shadow.summary
+        # All HA service calls are forbidden by the test adapter.
+        result=await tick(0,-900)
+        self.assertEqual(result["lead_phase"],1)
+        self.assertEqual(result["virtual_target_w"],{"1":900.,"2":0.,"3":0.})
+        for t in range(1,80):
+            await tick(t,0)
+        self.assertEqual(self.manager.shadow.cascade.lead,2)
+        self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(2,1))
+        # Neither stale reports nor a real active heater complete a cycle.
+        self.assertEqual((await tick(80,-900))["virtual_target_w"]["2"],900.)
+        await tick(81,0,heater=10)
+        for t in range(82,90):
+            await tick(t,0)
+        self.assertEqual(self.manager.shadow.cascade.lead,2)
+        self.assertEqual(self.manager.live.data(),before)
+        restarted=ShadowCascade()
+        await restarted.restore(self.manager)
+        self.assertEqual((restarted.cascade.lead,restarted.cascade.cycles),(2,1))
+        self.manager.shadow=restarted
+        self.assertEqual((await tick(90,-900))["virtual_target_w"]["2"],900.)
+        for t in range(91,160):
+            await tick(t,0)
+        self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(3,2))
+        with sqlite3.connect(self.manager.db.observer) as con:
+            self.assertEqual(con.execute("select count(*) from observer_runs where event_type=?",(ROTATION_EVENT,)).fetchone()[0],2)
+        with sqlite3.connect(self.manager.db.calibration) as con:
+            self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
+            self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
     async def test_real_state_mapping_and_observer(self):
         self.set_states();await self.manager._poll(None)
         self.assertEqual(self.manager.data["electric_fresh"],22)
@@ -571,7 +624,10 @@ class PackageTests(unittest.TestCase):
         for lang in ("de","en"):
             trans=json.loads((root/"translations"/f"{lang}.json").read_text())
             self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure","live_setup"})
-            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","live_arm","live_start","live_abort","live_recover"})
+            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","live_arm","live_start","live_abort","live_recover"})
+            self.assertIn("shadow_cascade",trans["entity"]["sensor"])
+            self.assertIn("virtual_cascade",trans["entity"]["sensor"])
+            self.assertIn("grid_sign",trans["options"]["step"]["init"]["data"])
             self.assertEqual(set(trans["entity"]["sensor"]["virtual_feedback"]["state"]),{"idle","running","completed","limited","no_data","failed"})
             self.assertTrue({"temperature_max_age_s","calibration_error_w"}<=set(trans["config"]["step"]["context"]["data"]))
             self.assertTrue({"check","refine"}<=set(trans["entity"]["sensor"]["calibration_stage"]["state"]))
