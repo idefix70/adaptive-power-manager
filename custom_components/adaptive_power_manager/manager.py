@@ -21,6 +21,7 @@ from .calibration import CalibrationPlanner
 from .calibration_runner import VirtualCalibrationRunner, VirtualFault, VirtualAbort, SCENARIOS
 from .live_controller import LiveController
 from .measurement import MeasurementTiming
+from .history_analysis import EVENTS, historical_analysis, virtual_analysis
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -70,6 +71,8 @@ class Manager(DataUpdateCoordinator):
         self._last_ages={"bottom":None,"top":None}
         self._temperature_status={"bottom":"waiting_for_report","top":"waiting_for_report"}
         self._sim_run_id=None
+        self._analysis_running=False
+        self._analysis={kind:{"status":"idle","summary":None,"error":None} for kind in EVENTS}
         self.live=LiveController(self,fingerprint)
 
     async def _db(self,func,*args):
@@ -112,6 +115,7 @@ class Manager(DataUpdateCoordinator):
             calibration_quality_status=(self._sim_quality["status"] if self._sim_status=="completed" and self._sim_quality
                                         else "idle" if self._sim_status=="idle" else "incomplete"),
             calibration_error_w=self.calibration_error_w,temperature_max_age_s=self.temperature_max_age,
+            drift_analysis=self._analysis.copy(),
             **self.live.data()))
 
     async def _flush_pending(self):
@@ -162,6 +166,37 @@ class Manager(DataUpdateCoordinator):
                     _LOGGER.exception("Observer database write failed; recording paused until retry succeeds")
                 self._status="database_error"
             self._publish()
+
+    async def run_drift_analysis(self,kind):
+        # Independent offline diagnostics; do not arm or call real calibration.
+        if (kind not in EVENTS or self._closing or self._analysis_running
+                or self.live.busy or self._sim_task is not None and not self._sim_task.done()):
+            return False
+        self._analysis_running=True
+        self._analysis[kind]={"status":"running","summary":None,"error":None}
+        self._publish()
+        try:
+            if kind=="history":
+                report=await self.hass.async_add_executor_job(
+                    historical_analysis,self.db.calibration,self.db.observer)
+            else:
+                report=await self.hass.async_add_executor_job(virtual_analysis)
+            if self._closing:
+                return False
+            ts=time.time()
+            # Full diagnostic report only in observer_runs; never calibration_curves.
+            await self._db(self.db.observer_event,ts,EVENTS[kind],report)
+            self._analysis[kind]={"status":report["status"],"summary":report["summary"],
+                                  "error":None,"created_ts":ts,"event_type":EVENTS[kind]}
+            return True
+        except Exception:
+            _LOGGER.exception("Offline drift analysis failed")
+            self._analysis[kind]={"status":"failed","summary":None,"error":"analysis_failed"}
+            return False
+        finally:
+            self._analysis_running=False
+            if not self._closing:
+                self._publish()
 
     async def start_simulation(self,scenario="normal"):
         if scenario not in SCENARIOS or self._closing or self.live.busy or self._sim_task is not None and not self._sim_task.done():
