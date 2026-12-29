@@ -329,6 +329,28 @@
           "rising": "Power rising",
           "no_clear_trend": "No clear trend"
         }
+      },
+      "drift_history": {
+        "name": "Time-dependent curve analysis",
+        "state": {
+          "idle": "Idle",
+          "running": "Analyzing",
+          "completed": "Simulation complete",
+          "limited": "Historical analysis – limited coverage",
+          "no_data": "No usable data",
+          "failed": "Analysis failed"
+        }
+      },
+      "drift_model": {
+        "name": "Drift model simulation",
+        "state": {
+          "idle": "Idle",
+          "running": "Analyzing",
+          "completed": "Simulation complete",
+          "limited": "Historical analysis – limited coverage",
+          "no_data": "No usable data",
+          "failed": "Analysis failed"
+        }
       }
     },
     "button": {
@@ -355,6 +377,12 @@
       },
       "live_recover": {
         "name": "After manual plant inspection: verify zero and reset interlock"
+      },
+      "drift_history_start": {
+        "name": "Analyze historical measurements"
+      },
+      "drift_model_simulate": {
+        "name": "Simulate drift model (all phases)"
       }
     }
   }
