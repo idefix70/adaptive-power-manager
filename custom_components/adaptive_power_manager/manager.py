@@ -29,7 +29,8 @@ from .grid_history import (EVENT as GRID_HISTORY_EVENT, ReplayOptions, HistoryEr
 from .grid_search import EVENT as GRID_SEARCH_EVENT, search_history
 from .shadow import ShadowCascade
 from .strategy_optimization import EVENT as OPTIMIZATION_EVENT, prior_search, history_cases
-from .strategy_refinement import optimize_refined
+from .strategy_cadence import optimize_cadence
+from .grid_cadence import GridCadenceMonitor, source_signature
 
 EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test", "cascade": "virtual_cascade_test",
           "grid_history":GRID_HISTORY_EVENT,"grid_search":GRID_SEARCH_EVENT,"optimization":OPTIMIZATION_EVENT}
@@ -87,6 +88,7 @@ class Manager(DataUpdateCoordinator):
         self._analysis={kind:{"status":"idle","summary":None,"error":None} for kind in EVENTS}
         self.live=LiveController(self,fingerprint)
         self.shadow=ShadowCascade()
+        self.grid_cadence=GridCadenceMonitor(hass)
 
     async def _db(self,func,*args):
         async with self._db_lock:
@@ -131,6 +133,7 @@ class Manager(DataUpdateCoordinator):
             calibration_error_w=self.calibration_error_w,temperature_max_age_s=self.temperature_max_age,
             drift_analysis=self._analysis.copy(),
             shadow_cascade=self.shadow.status,shadow_details=self.shadow.summary,
+            grid_report_cadence=self.grid_cadence.summary.get("status"),grid_cadence_details=self.grid_cadence.summary,
             **self.live.data()))
 
     async def _flush_pending(self):
@@ -180,6 +183,17 @@ class Manager(DataUpdateCoordinator):
                 if self._status!="database_error":
                     _LOGGER.exception("Observer database write failed; recording paused until retry succeeds")
                 self._status="database_error"
+            # Pure report-cadence diagnostic, independent of heater status,
+            # PV production, and the enabled/disabled shadow experiment.
+            try:
+                cadence_wall=time.time()
+                self.grid_cadence.configure(getattr(self.entry,"options",{}),self.mapping.values(),cadence_wall)
+                self.grid_cadence.sample(cadence_wall)
+                await self.grid_cadence.publish_if_due(self,cadence_wall,time.monotonic())
+            except Exception:
+                if self.grid_cadence.summary.get("status")!="error":
+                    _LOGGER.exception("Grid report-cadence diagnostic unavailable")
+                self.grid_cadence.summary={"status":"error","diagnostic_only":True}
             await self.shadow.update(self,readings,wall,mono)
             self._publish()
 
@@ -236,6 +250,19 @@ class Manager(DataUpdateCoordinator):
                     report=await search_history(self.hass,config,replay_opts,reserve,time.time(),
                                                 lambda:self._closing or self.live.busy,progress)
                 elif kind=="optimization":
+                    # Freeze a read-only current-session snapshot for the
+                    # additional cadence-matched fictional profiles. Never
+                    # borrow stale timing from another entity mapping.
+                    cadence_wall=time.time()
+                    try:
+                        self.grid_cadence.configure(options,self.mapping.values(),cadence_wall)
+                        self.grid_cadence.sample(cadence_wall)
+                        cadence=await self.grid_cadence.publish_if_due(self,cadence_wall,time.monotonic(),force=True)
+                    except Exception:
+                        _LOGGER.exception("Cannot capture optional grid-cadence snapshot")
+                        cadence={"status":"error","eligible_for_cadence_matched_model":False}
+                    if cadence.get("status")!="error" and cadence.get("source_signature")!=source_signature(config):
+                        cadence={"status":"not_configured","eligible_for_cadence_matched_model":False}
                     previous=await self._db(prior_search,self.db)
                     cases,history_status=await history_cases(self.hass,config,replay_opts,previous,
                                                            lambda:self._closing or self.live.busy)
@@ -249,7 +276,7 @@ class Manager(DataUpdateCoordinator):
                     def progress(done,total):
                         loop.call_soon_threadsafe(publish_progress,done,total)
                     report=await self.hass.async_add_executor_job(
-                        optimize_refined,config,reserve,replay_opts,cases,history_status,progress)
+                        optimize_cadence,config,reserve,replay_opts,cases,history_status,progress,cadence)
                 else:
                     start,end=replay_opts.window(time.time())
                     rows=await recorder_records(self.hass,config.grid_entity,start,end,lambda:self._closing)
@@ -416,6 +443,7 @@ class Manager(DataUpdateCoordinator):
             await self.live.stop()
             return
         self._closing=True
+        self.grid_cadence.close()
         if self._stop_unsub:
             self._stop_unsub()
             self._stop_unsub=None
@@ -435,6 +463,10 @@ class Manager(DataUpdateCoordinator):
         async with self._poll_lock:
             try:
                 await self._flush_pending()
+                try:
+                    await self.grid_cadence.publish_if_due(self,time.time(),time.monotonic(),force=True)
+                except Exception:
+                    _LOGGER.exception("Unable to persist grid-cadence shutdown diagnostic")
                 await self._db(self.db.observer_event,time.time(),"shutdown",{"version":VERSION})
                 events=self.observer.drift.finish_all(time.time(),"observer_shutdown")
                 if events:
