@@ -410,6 +410,17 @@
           "failed": "Historical search failed"
         }
       },
+      "closed_loop": {
+        "name": "PV closed loop – simulation",
+        "state": {
+          "idle": "Ready",
+          "running": "Simulating closed loop",
+          "completed": "Closed-loop simulation complete",
+          "limited": "Closed-loop simulation – limited evidence",
+          "no_data": "No usable data",
+          "failed": "Closed-loop simulation failed"
+        }
+      },
       "optimization": {
         "name": "PV cascade – strategy comparison",
         "state": {
@@ -475,6 +486,9 @@
       },
       "grid_search_start": {
         "name": "Search PV history and simulate"
+      },
+      "closed_loop_start": {
+        "name": "Simulate closed PV control loop (all phases)"
       },
       "optimization_start": {
         "name": "Optimize control parameters virtually"

@@ -30,10 +30,11 @@ from .grid_search import EVENT as GRID_SEARCH_EVENT, search_history
 from .shadow import ShadowCascade
 from .strategy_optimization import EVENT as OPTIMIZATION_EVENT, prior_search, history_cases
 from .strategy_cadence import optimize_cadence
+from .closed_loop import EVENT as CLOSED_LOOP_EVENT, compare_closed_loop
 from .grid_cadence import GridCadenceMonitor, source_signature
 
 EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test", "cascade": "virtual_cascade_test",
-          "grid_history":GRID_HISTORY_EVENT,"grid_search":GRID_SEARCH_EVENT,"optimization":OPTIMIZATION_EVENT}
+          "grid_history":GRID_HISTORY_EVENT,"grid_search":GRID_SEARCH_EVENT,"optimization":OPTIMIZATION_EVENT,"closed_loop":CLOSED_LOOP_EVENT}
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -198,7 +199,7 @@ class Manager(DataUpdateCoordinator):
             self._publish()
 
     def start_grid_search(self,kind="grid_search"):
-        if kind not in ("grid_search","optimization"):
+        if kind not in ("grid_search","optimization","closed_loop"):
             return False
         if (self._closing or self._analysis_running or self.live.busy
                 or self._sim_task is not None and not self._sim_task.done()
@@ -224,11 +225,11 @@ class Manager(DataUpdateCoordinator):
                 report=await self.hass.async_add_executor_job(virtual_analysis)
             elif kind=="feedback":
                 report=await self.hass.async_add_executor_job(virtual_feedback_test)
-            elif kind in ("grid_history","grid_search","optimization"):
+            elif kind in ("grid_history","grid_search","optimization","closed_loop"):
                 options=dict(getattr(self.entry,"options",{}))
                 try:
                     config=ShadowConfig.from_options(options)
-                    replay_opts=ReplayOptions.from_options(options)
+                    replay_opts=ReplayOptions.from_options(options) if kind!="closed_loop" else None
                 except (ValueError,TypeError) as exc:
                     raise HistoryError("history_options_invalid") from exc
                 if (not config.grid_entity or any(e and e in self.mapping.values()
@@ -249,7 +250,7 @@ class Manager(DataUpdateCoordinator):
                             self._publish()
                     report=await search_history(self.hass,config,replay_opts,reserve,time.time(),
                                                 lambda:self._closing or self.live.busy,progress)
-                elif kind=="optimization":
+                elif kind in ("optimization","closed_loop"):
                     # Freeze a read-only current-session snapshot for the
                     # additional cadence-matched fictional profiles. Never
                     # borrow stale timing from another entity mapping.
@@ -263,20 +264,25 @@ class Manager(DataUpdateCoordinator):
                         cadence={"status":"error","eligible_for_cadence_matched_model":False}
                     if cadence.get("status")!="error" and cadence.get("source_signature")!=source_signature(config):
                         cadence={"status":"not_configured","eligible_for_cadence_matched_model":False}
-                    previous=await self._db(prior_search,self.db)
-                    cases,history_status=await history_cases(self.hass,config,replay_opts,previous,
-                                                           lambda:self._closing or self.live.busy)
+                    if kind=="optimization":
+                        previous=await self._db(prior_search,self.db)
+                        cases,history_status=await history_cases(self.hass,config,replay_opts,previous,
+                                                               lambda:self._closing or self.live.busy)
                     if self._closing or self.live.busy:
                         return False
                     loop=asyncio.get_running_loop()
                     def publish_progress(done,total):
                         if not self._closing and self._analysis[kind].get("status")=="running":
-                            self._analysis[kind]["progress"]={"candidates_tested":done,"candidates_total":total}
+                            self._analysis[kind]["progress"]=({"trials_tested":done,"trials_total":total}
+                                if kind=="closed_loop" else {"candidates_tested":done,"candidates_total":total})
                             self._publish()
                     def progress(done,total):
                         loop.call_soon_threadsafe(publish_progress,done,total)
-                    report=await self.hass.async_add_executor_job(
-                        optimize_cadence,config,reserve,replay_opts,cases,history_status,progress,cadence)
+                    if kind=="closed_loop":
+                        report=await self.hass.async_add_executor_job(compare_closed_loop,config,reserve,cadence,progress)
+                    else:
+                        report=await self.hass.async_add_executor_job(
+                            optimize_cadence,config,reserve,replay_opts,cases,history_status,progress,cadence)
                 else:
                     start,end=replay_opts.window(time.time())
                     rows=await recorder_records(self.hass,config.grid_entity,start,end,lambda:self._closing)

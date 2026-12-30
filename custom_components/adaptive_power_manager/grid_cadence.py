@@ -16,6 +16,7 @@ from .grid_source import PairProgress
 
 EVENT="grid_report_cadence"
 WINDOW=600
+RECENT_WINDOW=60
 MIN_INTERVALS=30
 MIN_SPAN_S=120
 LOG_INTERVAL_S=60
@@ -49,6 +50,11 @@ class IntervalStats:
             self.count+=1
             self.long_gaps+=delta>MAX_GRID_AGE_S
             self.maximum=max(self.maximum,delta)
+
+    def recent(self):
+        values=list(self.intervals)[-RECENT_WINDOW:]
+        return {"window_count":len(values),"median_s":_round(percentile(values,.5)),
+                "p95_s":_round(percentile(values,.95)),"max_s":_round(max(values,default=None))}
 
     def summary(self):
         p50=percentile(self.intervals,.5)
@@ -116,7 +122,8 @@ class Channel:
                 "last_age_s":_round(now-self.last) if self.last is not None else None,
                 "current_valid_and_fresh":self.current(now),
                 "all_report_intervals":self.all_intervals.summary(),
-                "valid_report_intervals":self.valid_intervals.summary()}
+                "valid_report_intervals":self.valid_intervals.summary(),
+                "recent_valid_report_intervals":self.valid_intervals.recent()}
 
 
 class CadenceTracker:
@@ -129,12 +136,16 @@ class CadenceTracker:
         self.progress=PairProgress()
         self.pair_intervals=IntervalStats()
         self.pair_count=0
+        self.recent_pair=IntervalStats()
+        self.recent_skew=deque(maxlen=RECENT_WINDOW)
         self.pair_last=None
         self.pair_interruptions=0
 
     def invalidate_pair(self):
         if self.pair_last is not None:
             self.pair_interruptions+=1
+            self.recent_pair=IntervalStats()
+            self.recent_skew.clear()
         self.progress.reset()
         self.pair_last=None
 
@@ -155,7 +166,11 @@ class CadenceTracker:
         elif self.pair_last is None or stamp>self.pair_last:
             if self.pair_last is not None:
                 self.pair_intervals.add(stamp-self.pair_last)
+                self.recent_pair.add(stamp-self.pair_last)
             self.pair_count+=1
+            stamps=self.progress.last_pair
+            if len(stamps)>1:
+                self.recent_skew.append(max(stamps)-min(stamps))
             self.pair_last=stamp
 
     def snapshot(self,now):
@@ -176,6 +191,11 @@ class CadenceTracker:
                 "channels":chans,"paired_progress":dict(pair,report_count=self.pair_count,
                     interruptions=self.pair_interruptions,last_age_s=_round(now-self.pair_last)
                     if self.pair_last is not None else None),
+                "recent_paired_progress":self.recent_pair.recent(),
+                "recent_component_skew_s":{"window_count":len(self.recent_skew),
+                    "median_s":_round(percentile(self.recent_skew,.5)),
+                    "p95_s":_round(percentile(self.recent_skew,.95)),
+                    "max_s":_round(max(self.recent_skew,default=None))},
                 "min_intervals":MIN_INTERVALS,"min_session_seconds":MIN_SPAN_S,
                 "window_intervals":WINDOW,"existing_max_age_s":MAX_GRID_AGE_S,
                 "eligible_for_cadence_matched_model":status=="ready",

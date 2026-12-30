@@ -410,6 +410,17 @@
           "failed": "Historiensuche fehlgeschlagen"
         }
       },
+      "closed_loop": {
+        "name": "PV-Regelkreis – Simulation",
+        "state": {
+          "idle": "Bereit",
+          "running": "Regelkreis wird simuliert",
+          "completed": "Regelkreissimulation abgeschlossen",
+          "limited": "Regelkreissimulation – begrenzte Aussagekraft",
+          "no_data": "Keine auswertbaren Daten",
+          "failed": "Regelkreissimulation fehlgeschlagen"
+        }
+      },
       "optimization": {
         "name": "PV-Kaskade – Regelvergleich",
         "state": {
@@ -475,6 +486,9 @@
       },
       "grid_search_start": {
         "name": "PV-Historie automatisch durchsuchen und simulieren"
+      },
+      "closed_loop_start": {
+        "name": "Geschlossenen PV-Regelkreis simulieren (alle Phasen)"
       },
       "optimization_start": {
         "name": "Regelparameter virtuell optimieren"

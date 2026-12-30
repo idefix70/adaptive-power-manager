@@ -710,6 +710,34 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
             self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
 
+    async def test_closed_loop_background_is_read_only(self):
+        from adaptive_power_manager.closed_loop import EVENT, Scenario
+        from adaptive_power_manager.shadow import restore_rotation
+        before=self.manager.live.data().copy()
+        self.entry.options={"grid_entity":"sensor.grid_power","grid_sign":"export_positive",
+                            "grid_import_entity":"sensor.grid_import","reserve_entity":"input_number.reserve"}
+        helper=types.SimpleNamespace(state="50",attributes={"unit_of_measurement":"W"})
+        self.hass.states["input_number.reserve"]=helper
+        case=Scenario("small",tuple([0.]*5+[1000.]*25+[0.]*40))
+        with unittest.mock.patch("adaptive_power_manager.closed_loop.scenarios",return_value=(case,)):
+            self.assertTrue(self.manager.start_grid_search("closed_loop"))
+            self.assertFalse(self.manager.start_grid_search("closed_loop"))
+            self.assertTrue(await self.manager._grid_search_task)
+        out=self.manager.data["drift_analysis"]["closed_loop"]
+        self.assertEqual(out["status"],"limited")
+        self.assertEqual(out["summary"]["algorithm_version"],"0.3.14")
+        self.assertEqual(out["summary"]["reserve_w"],50)
+        self.assertEqual(helper.state,"50")
+        self.assertEqual(self.manager.live.data(),before)
+        self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(1,0))
+        with sqlite3.connect(self.manager.db.observer) as con:
+            d=json.loads(con.execute("select details_json from observer_runs where event_type=?",(EVENT,)).fetchone()[0])
+            self.assertFalse(d["eligible_for_live_control"] or d["eligible_for_live_curve"])
+            self.assertTrue(d["summary"]["invariant_ok"])
+        with sqlite3.connect(self.manager.db.calibration) as con:
+            self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
+            self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
+
     async def test_shadow_round_robin_persists_and_never_acts(self):
         from adaptive_power_manager.shadow import restore_rotation, ShadowCascade
         from adaptive_power_manager.telemetry import preflight
@@ -972,12 +1000,13 @@ class PackageTests(unittest.TestCase):
         for lang in ("de","en"):
             trans=json.loads((root/"translations"/f"{lang}.json").read_text())
             self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure","live_setup"})
-            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","live_arm","live_start","live_abort","live_recover"})
+            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","live_arm","live_start","live_abort","live_recover"})
             self.assertIn("shadow_cascade",trans["entity"]["sensor"])
             self.assertIn("virtual_cascade",trans["entity"]["sensor"])
             self.assertIn("grid_history",trans["entity"]["sensor"])
             self.assertIn("grid_search",trans["entity"]["sensor"])
             self.assertIn("optimization",trans["entity"]["sensor"])
+            self.assertIn("closed_loop",trans["entity"]["sensor"])
             self.assertIn("grid_report_cadence",trans["entity"]["sensor"])
             self.assertIn("grid_import_entity",trans["options"]["step"]["init"]["data"])
             self.assertIn("history_scan_days",trans["options"]["step"]["init"]["data"])

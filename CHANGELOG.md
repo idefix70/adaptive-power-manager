@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.14 – Offline closed-loop PV comparison
+- Add isolated fictional grid/plant feedback loop, exact fractional report schedule with 0.2 s model ticks; compare 1/2/3/6 s and optionally a recent measured-pair timing profile.
+- Recent bounded paired timing and report-skew diagnostics alongside previous long-window counters. Compare six strategies with six fictional profiles including missing grid and heater feedback. Report modeled import/heat/reserve, invariants and rotation without automatic selection.
+- New background button, diagnostic sensor and observer event; no changes to live calibration, actuator services, shadow runtime, safety gates or DB schema.
+
 ## 0.3.13 – Observe grid-report cadence and adapt virtual qualification
 - Filter Home Assistant changed and unchanged report events for configured net/export and import sensors, including steady winter zero. Track independent timestamps, paired progress, interval quantiles and invalid/gap counters in bounded windows; poll last_reported only as an explicitly limited fallback. New cadence diagnostic, one aggregate row/minute plus explicit snapshots. No new DB schema and no dependency on shadow enabled or heating activity.
 - Compare 18 offline variants including old fixed-five-second gates as comparison-only and adaptive confirmation from preceding report gaps. Bound replay controller input age and adaptive gap by min(configured hold, existing 10 s grid age). Duplicate or missing reports cannot confirm a rise; zero acts immediately; no real control or guard changes.
