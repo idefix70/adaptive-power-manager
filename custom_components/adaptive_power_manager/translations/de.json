@@ -420,6 +420,17 @@
           "no_data": "Keine auswertbaren Daten",
           "failed": "Regelvergleich fehlgeschlagen"
         }
+      },
+      "grid_report_cadence": {
+        "name": "Netzsensoren – Meldeintervalle",
+        "state": {
+          "not_configured": "Nicht konfiguriert",
+          "waiting_for_data": "Warte auf Meldungen",
+          "collecting": "Meldeintervalle werden erfasst",
+          "ready": "Meldeintervalle erfasst",
+          "limited": "Nur eingeschränkte Meldestatistik",
+          "error": "Meldestatistik fehlgeschlagen"
+        }
       }
     },
     "button": {
