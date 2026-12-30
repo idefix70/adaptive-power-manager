@@ -28,7 +28,8 @@ from .grid_history import (EVENT as GRID_HISTORY_EVENT, ReplayOptions, HistoryEr
                            MAX_RESERVE_W, recorder_records, replay)
 from .grid_search import EVENT as GRID_SEARCH_EVENT, search_history
 from .shadow import ShadowCascade
-from .strategy_optimization import EVENT as OPTIMIZATION_EVENT, optimize, prior_search, history_cases
+from .strategy_optimization import EVENT as OPTIMIZATION_EVENT, prior_search, history_cases
+from .strategy_refinement import optimize_refined
 
 EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test", "cascade": "virtual_cascade_test",
           "grid_history":GRID_HISTORY_EVENT,"grid_search":GRID_SEARCH_EVENT,"optimization":OPTIMIZATION_EVENT}
@@ -240,7 +241,15 @@ class Manager(DataUpdateCoordinator):
                                                            lambda:self._closing or self.live.busy)
                     if self._closing or self.live.busy:
                         return False
-                    report=await self.hass.async_add_executor_job(optimize,config,reserve,replay_opts,cases,history_status)
+                    loop=asyncio.get_running_loop()
+                    def publish_progress(done,total):
+                        if not self._closing and self._analysis[kind].get("status")=="running":
+                            self._analysis[kind]["progress"]={"candidates_tested":done,"candidates_total":total}
+                            self._publish()
+                    def progress(done,total):
+                        loop.call_soon_threadsafe(publish_progress,done,total)
+                    report=await self.hass.async_add_executor_job(
+                        optimize_refined,config,reserve,replay_opts,cases,history_status,progress)
                 else:
                     start,end=replay_opts.window(time.time())
                     rows=await recorder_records(self.hass,config.grid_entity,start,end,lambda:self._closing)
