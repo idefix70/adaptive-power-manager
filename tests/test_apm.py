@@ -406,17 +406,25 @@ def install_fake_ha():
         def __init__(self,hass,logger,**kwargs):self.hass=hass;self.data={}
         def async_set_updated_data(self,data):self.data=data
     sys.modules["homeassistant.core"].HomeAssistant=object
+    sys.modules["homeassistant.core"].callback=lambda f:f
     sys.modules["homeassistant.helpers.update_coordinator"].DataUpdateCoordinator=FakeCoordinator
     def track(hass,cb,interval):
         hass.tracker=cb
         def unsub():hass.tracker=None
         return unsub
     sys.modules["homeassistant.helpers.event"].async_track_time_interval=track
+    def track_state(kind):
+        def register(hass,entities,cb):
+            hass.cadence_callbacks[kind]=(tuple(entities),cb)
+            return lambda:hass.cadence_callbacks.pop(kind,None)
+        return register
+    sys.modules["homeassistant.helpers.event"].async_track_state_change_event=track_state("changed")
+    sys.modules["homeassistant.helpers.event"].async_track_state_report_event=track_state("reported")
 
 class FakeHA:
     def __init__(self,td):
         self.config=types.SimpleNamespace(path=lambda *parts:str(Path(td).joinpath(*parts)))
-        self.states={};self.tracker=None
+        self.states={};self.tracker=None;self.cadence_callbacks={}
         self.services=types.SimpleNamespace(async_call=self.forbidden)
     async def forbidden(self,*a,**kw):
         raise AssertionError("Physical service must never be called")
@@ -638,6 +646,39 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
             self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
 
+    async def test_grid_cadence_collects_without_shadow_enabled_and_persists(self):
+        from adaptive_power_manager.grid_cadence import EVENT
+        self.entry.options={"grid_entity":"sensor.export","grid_import_entity":"sensor.import",
+                            "grid_sign":"export_positive","shadow_enabled":False}
+        before=self.manager.live.data().copy()
+        await self.manager._poll(None)
+        self.assertEqual(self.manager.grid_cadence.tracker.source_mode,"ha_events")
+        self.assertEqual(self.hass.cadence_callbacks["changed"][0],("sensor.export","sensor.import"))
+        start=self.manager.grid_cadence.tracker.start
+        for i in range(35):
+            t=start+1+i*5.2
+            for kind,entity,stamp,value in (("reported","sensor.export",t,0),("changed","sensor.import",t+.01,150)):
+                d=datetime.fromtimestamp(stamp,timezone.utc)
+                state=types.SimpleNamespace(last_reported=d,last_updated=d,state=str(value),
+                                            attributes={"unit_of_measurement":"W"})
+                event=types.SimpleNamespace(data={"entity_id":entity,"new_state":state,"last_reported":d})
+                with unittest.mock.patch("adaptive_power_manager.grid_cadence.time.time",return_value=stamp+.02):
+                    self.hass.cadence_callbacks[kind][1](event)
+        snap=await self.manager.grid_cadence.publish_if_due(self.manager,t+.1,time.monotonic(),force=True)
+        self.assertEqual(snap["status"],"ready")
+        self.assertEqual(snap["channels"]["feed_in"]["unchanged_report_events"],35)
+        self.assertEqual(snap["paired_progress"]["median_s"],5.2)
+        self.assertEqual(self.manager.shadow.status,"disabled")
+        self.assertEqual(self.manager.live.data(),before)
+        with sqlite3.connect(self.manager.db.observer) as con:
+            d=json.loads(con.execute("select details_json from observer_runs where event_type=? order by id desc limit 1",(EVENT,)).fetchone()[0])
+            self.assertEqual(d["status"],"ready")
+            self.assertFalse(d["eligible_for_live_control"])
+        await self.manager.stop()
+        self.assertEqual(self.hass.cadence_callbacks,{})
+        with sqlite3.connect(self.manager.db.calibration) as con:
+            self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
+
     async def test_optimization_background_is_read_only(self):
         from adaptive_power_manager.strategy_optimization import (EVENT, Case, synthetic_reference)
         from adaptive_power_manager.shadow import restore_rotation
@@ -648,14 +689,15 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.hass.states["input_number.reserve"]=helper
         small=synthetic_reference([0.]*5+[1000.]*45+[0.]*35)
         cases=[Case("training","tuning","synthetic",small),Case("testing","validation","synthetic",small,2,4)]
-        with unittest.mock.patch("adaptive_power_manager.strategy_refinement.comparison_cases",return_value=cases):
+        with unittest.mock.patch("adaptive_power_manager.strategy_cadence.comparison_cases",return_value=cases), \
+             unittest.mock.patch("adaptive_power_manager.strategy_cadence._cadence_cases",return_value=[]):
             self.assertTrue(self.manager.start_grid_search("optimization"))
             self.assertFalse(self.manager.start_grid_search("optimization"))
             self.assertTrue(await self.manager._grid_search_task)
         out=self.manager.data["drift_analysis"]["optimization"]
         self.assertEqual(out["status"],"limited")
-        self.assertEqual(out["summary"]["candidate_count"],17)
-        self.assertEqual(out["summary"]["algorithm_version"],"0.3.12")
+        self.assertEqual(out["summary"]["candidate_count"],18)
+        self.assertEqual(out["summary"]["algorithm_version"],"0.3.13")
         self.assertEqual(out["summary"]["reserve_w"],50)
         self.assertEqual(out["summary"]["history_status"],"no_previous_search")
         self.assertEqual(helper.state,"50")
@@ -936,6 +978,7 @@ class PackageTests(unittest.TestCase):
             self.assertIn("grid_history",trans["entity"]["sensor"])
             self.assertIn("grid_search",trans["entity"]["sensor"])
             self.assertIn("optimization",trans["entity"]["sensor"])
+            self.assertIn("grid_report_cadence",trans["entity"]["sensor"])
             self.assertIn("grid_import_entity",trans["options"]["step"]["init"]["data"])
             self.assertIn("history_scan_days",trans["options"]["step"]["init"]["data"])
             self.assertTrue({"history_hours","history_offset_hours","history_hold_s"}<=set(trans["options"]["step"]["init"]["data"]))
