@@ -78,6 +78,8 @@ class Case:
     period: int = 1
     delay: int = 0
     scenario: str = "nominal"
+    reported_frames: list | None = None
+    report_model: dict | None = None
 
 
 def synthetic_reference(values):
@@ -143,6 +145,7 @@ def run_trial(case, config, reserve, hold_s, params, gate=None):
     last_allocated=False
     if gate is not None:
         gate.reset()
+    controller_frames=case.reported_frames if case.reported_frames is not None else case.ref.frames
     for i,frame in enumerate(case.ref.frames):
         if frame.net is None or (last_segment and last_segment!=frame.segment):
             if last_segment:
@@ -159,7 +162,7 @@ def run_trial(case, config, reserve, hold_s, params, gate=None):
         last_segment=frame.segment
         covered+=1
         j=((i-case.delay)//case.period)*case.period
-        source=case.ref.frames[j] if j>=0 else None
+        source=controller_frames[j] if j>=0 else None
         if (source is None or source.net is None or source.segment!=frame.segment
                 or source.age_stamp is None or frame.t-source.age_stamp>=hold_s):
             unavailable+=1
@@ -178,7 +181,7 @@ def run_trial(case, config, reserve, hold_s, params, gate=None):
             available=usable_surplus(source.net,reserve)
             # Synthetic overlays have new fictional one-second values, but
             # their rotation still requires original reference progress.
-            stamp=source.t if case.source!="historical_real" else source.progress_stamp
+            stamp=source.progress_stamp if case.source=="historical_real" or case.reported_frames is not None else source.t
             if stamp is not None:
                 trend.observe(stamp,source.net)
             budget=trend.budget(available,params)
@@ -253,7 +256,8 @@ def run_trial(case, config, reserve, hold_s, params, gate=None):
             "nonzero_command_on_reported_import_seconds":import_nonzero_levels,
             "target_budget_exceeded_seconds":budget_exceeded,
             "nonzero_command_at_zero_usable_budget_seconds":zero_budget_nonzero_levels,
-            "min_used_up_rate_pp_s":min(rates,default=None),"max_used_up_rate_pp_s":max(rates,default=None)}
+            "min_used_up_rate_pp_s":min(rates,default=None),"max_used_up_rate_pp_s":max(rates,default=None),
+            **({"adaptive_confirmation":gate.diagnostics()} if gate is not None and hasattr(gate,"diagnostics") else {})}
 
 
 def aggregate(rows):
