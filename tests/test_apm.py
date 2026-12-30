@@ -648,13 +648,14 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.hass.states["input_number.reserve"]=helper
         small=synthetic_reference([0.]*5+[1000.]*45+[0.]*35)
         cases=[Case("training","tuning","synthetic",small),Case("testing","validation","synthetic",small,2,4)]
-        with unittest.mock.patch("adaptive_power_manager.strategy_optimization.synthetic_cases",return_value=cases):
+        with unittest.mock.patch("adaptive_power_manager.strategy_refinement.comparison_cases",return_value=cases):
             self.assertTrue(self.manager.start_grid_search("optimization"))
             self.assertFalse(self.manager.start_grid_search("optimization"))
             self.assertTrue(await self.manager._grid_search_task)
         out=self.manager.data["drift_analysis"]["optimization"]
         self.assertEqual(out["status"],"limited")
-        self.assertEqual(out["summary"]["candidate_count"],12)
+        self.assertEqual(out["summary"]["candidate_count"],17)
+        self.assertEqual(out["summary"]["algorithm_version"],"0.3.12")
         self.assertEqual(out["summary"]["reserve_w"],50)
         self.assertEqual(out["summary"]["history_status"],"no_previous_search")
         self.assertEqual(helper.state,"50")
