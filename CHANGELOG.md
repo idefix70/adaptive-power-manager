@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.13 – Observe grid-report cadence and adapt virtual qualification
+- Filter Home Assistant changed and unchanged report events for configured net/export and import sensors, including steady winter zero. Track independent timestamps, paired progress, interval quantiles and invalid/gap counters in bounded windows; poll last_reported only as an explicitly limited fallback. New cadence diagnostic, one aggregate row/minute plus explicit snapshots. No new DB schema and no dependency on shadow enabled or heating activity.
+- Compare 18 offline variants including old fixed-five-second gates as comparison-only and adaptive confirmation from preceding report gaps. Bound replay controller input age and adaptive gap by min(configured hold, existing 10 s grid age). Duplicate or missing reports cannot confirm a rise; zero acts immediately; no real control or guard changes.
+- New asynchronous slow/jitter/change/dropout cadence profiles separate fictional underlying grid truth from held channel reports. If event statistics are sufficiently populated, use measured timing only for additional independent fictional verification. Keep previously reviewed cases as regression; no automatic application.
+
 ## 0.3.12 – Refined offline stability comparison
 - Compare 17 virtual strategies around the conservative 1 s / 4 pp/s reference, including 2/4/6 s advancing-report rise qualification, rolling minimum of supported budgets, optional fresh-report-only increases and nearby prediction horizons. Keep fast reduction, immediate zero command on reported net import and observed-budget round-robin qualification.
 - New short-spike, interrupted recovery, storm-edge and missing-report profiles with 0/4/6 s added delays. Separate new tuning/holdout profiles from previously reviewed synthetic and historical regression cases.
