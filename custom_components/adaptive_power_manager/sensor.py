@@ -9,6 +9,7 @@ from .history_analysis import STATES as ANALYSIS_STATES
 ENUMS={
  "shadow_cascade":["disabled","waiting_for_reserve","waiting_for_data","blocked","active","zero_wait","idle","storage_error","config_error"],
  "observer_status":["starting","monitoring","database_error"],
+ "grid_report_cadence":["not_configured","waiting_for_data","collecting","ready","limited","error"],
  "temperature_bottom_status":["waiting_for_report","unknown","unavailable","invalid_value","invalid_unit","implausible","future_report","stale_report","fresh"],
  "temperature_top_status":["waiting_for_report","unknown","unavailable","invalid_value","invalid_unit","implausible","future_report","stale_report","fresh"],
  "preflight":["telemetry_invalid","not_zero","temperature_invalid","temperature_high","telemetry_ok"],
@@ -60,6 +61,8 @@ class APMSensor(APMEntity,SensorEntity):
             return dict(info,diagnostic_only=True,eligible_for_live_curve=False,
                         **({"eligible_for_live_control":False,"mode":"synthetic_only"}
                            if self._key in ("virtual_feedback","virtual_cascade") else {}))
+        if self._key=="grid_report_cadence":
+            return dict(data.get("grid_cadence_details",{}),diagnostic_only=True,eligible_for_live_control=False)
         if self._key=="shadow_cascade":
             return dict(data.get("shadow_details",{}),diagnostic_only=True)
         if self._key.startswith("drift_l"):
@@ -94,7 +97,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
           "calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration","live_settling_duration","calibration_settling_duration"]
     keys.extend(f"drift_l{p}" for p in PHASES)
     keys.extend(ANALYSES)
-    keys.append("shadow_cascade")
+    keys.extend(("shadow_cascade","grid_report_cadence"))
     async_add_entities([APMSensor(m,k,"s" if k.endswith(("_age","_duration")) else "%" if k in ("calibration_target","live_target") else None,
         diag=k not in ("calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_calibration","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration","live_settling_duration","calibration_settling_duration"))
         for k in keys])
