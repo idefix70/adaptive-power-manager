@@ -21,7 +21,7 @@ MODE = "virtual_strategy_optimization"
 
 @dataclass(frozen=True)
 class Parameters:
-    horizon_s: int
+    horizon_s: float
     min_up_pp_s: float
     max_up_pp_s: float
 
@@ -127,7 +127,7 @@ def limit_targets(targets, order, budget, old_engaged, hysteresis):
     return tuple(result)
 
 
-def run_trial(case, config, reserve, hold_s, params):
+def run_trial(case, config, reserve, hold_s, params, gate=None):
     model=Model(config.caps)
     cascade=Cascade()
     trend=Trend()
@@ -136,6 +136,13 @@ def run_trial(case, config, reserve, hold_s, params):
     seconds=unavailable=interruptions=allocated=covered=0
     last_segment=0
     rates=[]
+    gate_withheld=0.
+    gate_seconds=blocked_upward=unqualified_increases=target_starts=0
+    import_reports=import_nonzero_targets=import_nonzero_levels=0
+    budget_exceeded=zero_budget_nonzero_levels=0
+    last_allocated=False
+    if gate is not None:
+        gate.reset()
     for i,frame in enumerate(case.ref.frames):
         if frame.net is None or (last_segment and last_segment!=frame.segment):
             if last_segment:
@@ -143,6 +150,9 @@ def run_trial(case, config, reserve, hold_s, params):
                 cascade.interrupt()
                 model.off()
                 trend=Trend()
+                if gate is not None:
+                    gate.reset()
+                last_allocated=False
             last_segment=0
             if frame.net is None:
                 continue
@@ -156,9 +166,15 @@ def run_trial(case, config, reserve, hold_s, params):
             interruptions+=int(cascade.active)
             cascade.interrupt()
             trend=Trend()
+            if gate is not None:
+                gate.reset()
             targets=ZERO
-            rate=params.min_up_pp_s
+            rate=0. if gate is not None else params.min_up_pp_s
+            allow_up=False
+            reported_import=False
+            available=0.
         else:
+            reported_import=source.net<0.
             available=usable_surplus(source.net,reserve)
             # Synthetic overlays have new fictional one-second values, but
             # their rotation still requires original reference progress.
@@ -174,13 +190,42 @@ def run_trial(case, config, reserve, hold_s, params):
                 targets=limit_targets(targets,cascade.order,budget,old_engaged,config.hysteresis_w)
                 cascade.engaged=sum(x>0 for x in targets)
                 withheld+=(original-sum(targets))/3600
-            rate=trend.up_rate(sum(targets),sum(p.power for p in model.plants),sum(config.caps),params)
+            allow_up=True
+            if gate is not None:
+                # The gate requires the actual reference report-progress stamp
+                # even for fictional PV overlays. A changed held value can
+                # reduce a budget, never invent a newly confirming report.
+                permitted,allow_up=gate.step(source.progress_stamp,budget,hold_s)
+                before=sum(targets)
+                if permitted<before:
+                    targets=limit_targets(targets,cascade.order,permitted,old_engaged,config.hysteresis_w)
+                    cascade.engaged=sum(x>0 for x in targets)
+                    gate_withheld+=(before-sum(targets))/3600
+                    gate_seconds+=1
+                blocked_upward+=not allow_up and budget>0
+                # Explicit zero command on reported net import. The unchanged
+                # model can still have residual heat after that command.
+                if reported_import:
+                    targets=ZERO
+                    allow_up=False
+            rate=trend.up_rate(sum(targets),sum(p.power for p in model.plants),sum(config.caps),params) if allow_up else 0.
             rates.append(rate)
         # Rotation always uses the observed budget, never the predicted cut.
         # Evaluate residual power during missing controller input but exclude
         # unknown reference seconds entirely.
+        previous_levels=tuple(model.levels)
+        now_allocated=sum(targets)>0
+        target_starts+=int(now_allocated and not last_allocated)
+        last_allocated=now_allocated
+        import_reports+=reported_import
+        import_nonzero_targets+=bool(reported_import and now_allocated)
+        budget_exceeded+=sum(targets)>available+1e-8
         powers=model.step(targets,frame.t-case.ref.start if case.scenario!="nominal" else frame.t,
                           case.scenario,up_rate=rate)
+        import_nonzero_levels+=bool(reported_import and any(level>0 for level in model.levels))
+        zero_budget_nonzero_levels+=bool(available<=0 and any(level>0 for level in model.levels))
+        if gate is not None and not allow_up:
+            unqualified_increases+=any(a>b+1e-8 for a,b in zip(model.levels,previous_levels))
         cascade.record_power(powers,model.levels)
         p=sum(powers)
         heat+=p/3600
@@ -198,6 +243,16 @@ def run_trial(case, config, reserve, hold_s, params):
             "rotations":cascade.cycles,"interrupted_cycles":interruptions,
             "ignored_no_heat_cycles":cascade.ignored_no_heat_cycles,
             "prediction_withheld_target_wh":withheld,
+            "stability_withheld_target_wh":gate_withheld,
+            "stability_budget_limited_seconds":gate_seconds,
+            "upward_inhibited_seconds":blocked_upward,
+            "unqualified_command_increase_seconds":unqualified_increases,
+            "modeled_target_starts":target_starts,
+            "reported_net_import_seconds":import_reports,
+            "nonzero_target_on_reported_import_seconds":import_nonzero_targets,
+            "nonzero_command_on_reported_import_seconds":import_nonzero_levels,
+            "target_budget_exceeded_seconds":budget_exceeded,
+            "nonzero_command_at_zero_usable_budget_seconds":zero_budget_nonzero_levels,
             "min_used_up_rate_pp_s":min(rates,default=None),"max_used_up_rate_pp_s":max(rates,default=None)}
 
 
