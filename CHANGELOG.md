@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.12 – Refined offline stability comparison
+- Compare 17 virtual strategies around the conservative 1 s / 4 pp/s reference, including 2/4/6 s advancing-report rise qualification, rolling minimum of supported budgets, optional fresh-report-only increases and nearby prediction horizons. Keep fast reduction, immediate zero command on reported net import and observed-budget round-robin qualification.
+- New short-spike, interrupted recovery, storm-edge and missing-report profiles with 0/4/6 s added delays. Separate new tuning/holdout profiles from previously reviewed synthetic and historical regression cases.
+- Rank only tuning cases by capture floors relative to the conservative reference, count of cases with worsened extra import or peak, total extra import, peak, duration and useful capture. The previous automatic 2–8 pp/s choice is comparison-only. Also report energy-priority alternatives under the pooled tuning-peak cap; track holds, target starts, command invariants and candidate progress. No live control, runtime shadow, guard, calibration or schema changes; no auto-application.
+
 ## 0.3.11 – Offline virtual strategy optimization
 - Compare 12 causal downward-prediction and adaptive upward-slew parameter combinations with the existing fast strategy. Freeze the same reserve in all variants; maintain observed-budget rotation and sequential allocation.
 - Rank only on independent fictional tuning profiles, at 90/95/98/100% retained usable capture. Report separate holdout results, delayed reporting and optional re-read historical windows/fictional overlays from the previous search. Record peak, duration, extra import, reserve erosion and capture; flag deterioration on individual holdout cases.
