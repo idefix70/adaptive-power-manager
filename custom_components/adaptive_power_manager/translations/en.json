@@ -420,6 +420,17 @@
           "no_data": "No usable data",
           "failed": "Strategy comparison failed"
         }
+      },
+      "grid_report_cadence": {
+        "name": "Grid sensors – report cadence",
+        "state": {
+          "not_configured": "Not configured",
+          "waiting_for_data": "Waiting for reports",
+          "collecting": "Collecting report intervals",
+          "ready": "Report intervals collected",
+          "limited": "Limited report statistics",
+          "error": "Report statistics failed"
+        }
       }
     },
     "button": {
