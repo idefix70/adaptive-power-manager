@@ -16,6 +16,24 @@ QUALITY_STRATEGIES = {
 }
 
 
+# New diagnostic-only alternatives. The v0.3.15 candidate set and behavior
+# stay unchanged; the economics experiment alone includes these strategies.
+CAPTURE_STRATEGIES = {
+    "capture_fast": (1000., .85, 0.),
+    "capture_stable": (650., .75, 0.),
+    "capture_stable_brake": (500., .65, 0.),
+}
+FEEDBACK_STRATEGIES = QUALITY_STRATEGIES | CAPTURE_STRATEGIES
+
+
+def shortened_age_limit(name, learned, absolute):
+    # Used only in the new fictional comparison. A complete report must
+    # keep advancing; the old absolute age remains an upper bound.
+    if name in CAPTURE_STRATEGIES and learned is not None:
+        return min(absolute, max(3., 2.*learned + .5))
+    return absolute
+
+
 @dataclass(frozen=True)
 class ResponseProfile:
     name: str
@@ -81,6 +99,9 @@ class FeedbackPolicy:
     last_gross_stamp: float | None = None
     max_margin_w: float = 0.
     max_unobserved_w: float = 0.
+    stable_since: float | None = None
+    stable_differences: int = 0
+    stable_fast_reports: int = 0
 
     def reset(self):
         # A discontinuity must not bridge evidence. Previously learned
@@ -90,6 +111,23 @@ class FeedbackPolicy:
         self.last_gross_stamp=None
         self.last_gross_w=None
         self.recent_drop_w=0.
+        self.stable_since=None
+        self.stable_differences=0
+
+    def _observe_gross(self,stamp,gross,raw):
+        # Causal stability of external surplus, not of the reduced grid meter.
+        if self.last_gross_stamp is not None and stamp>self.last_gross_stamp:
+            elapsed=stamp-self.last_gross_stamp
+            change=gross-self.last_gross_w
+            self.recent_drop_w=max(self.recent_drop_w*.5**(elapsed/30.),max(0.,-change))
+            if abs(change)<=max(10.,.01*raw) and raw>0:
+                if self.stable_since is None:
+                    self.stable_since=self.last_gross_stamp
+                self.stable_differences+=1
+            else:
+                self.stable_since=None
+                self.stable_differences=0
+        self.last_gross_stamp,self.last_gross_w=stamp,gross
 
     def _confirm(self,stamp,observed,current,reported,interval):
         pending=self.pending
@@ -125,7 +163,7 @@ class FeedbackPolicy:
         return False
 
     def budget(self,t,stamp,net,observed,levels,reported,raw,falling,interval,caps,reserve):
-        step,fraction,margin_fraction=QUALITY_STRATEGIES[self.name]
+        step,fraction,margin_fraction=FEEDBACK_STRATEGIES[self.name]
         current=sum(nominal_watts(caps,levels))
         observed_sum=sum(observed)
         gap=max(0.,current-observed_sum)
@@ -142,6 +180,19 @@ class FeedbackPolicy:
         # Configured reserve remains unchanged; optional extra virtual
         # headroom shrinks with the usable budget as it approaches zero.
         margin=margin_fraction*raw
+        if self.name in CAPTURE_STRATEGIES:
+            if fresh:
+                self._observe_gross(stamp,net+observed_sum,raw)
+            stable=(self.stable_since is not None and self.stable_differences>=3
+                    and stamp-self.stable_since>=max(6.,3*interval)-1e-8)
+            if self.name!="capture_fast" and stable and raw>0:
+                step,fraction=1250.,.90
+                if fresh:
+                    self.stable_fast_reports+=1
+            elif self.name=="capture_stable_brake":
+                # Small, temporary additional buffer only during observed
+                # variability; the helper reserve is still subtracted once.
+                margin=min(.08*raw,.15*self.recent_drop_w)
         if self.name=="reserve_brake_uncertainty":
             # Remember observed *external* downward changes; decay this
             # extra fictional headroom with advancing report time. A large
@@ -203,4 +254,5 @@ class FeedbackPolicy:
                 "fresh_vectors":self.fresh_vectors,"late_rise_blocks":self.late_rise_blocks,
                 "estimated_virtual_response_s":round(self.estimated_reaction_s,4) if self.estimated_reaction_s is not None else None,
                 "max_extra_margin_w":round(self.max_margin_w,4),
-                "max_nominal_unobserved_w":round(self.max_unobserved_w,4)}
+                "max_nominal_unobserved_w":round(self.max_unobserved_w,4),
+                **({"stable_fast_reports":self.stable_fast_reports} if self.name in CAPTURE_STRATEGIES else {})}

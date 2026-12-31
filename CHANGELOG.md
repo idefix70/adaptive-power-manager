@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.16 – Offline tariff-weighted PV capture comparison
+- Compare the six v0.3.15 references with three new feedback-confirmed capture strategies, including faster expansion on advancing stable surplus reports, optional transient extra margin, and an earlier fictional stale-report timeout.
+- Add two fictional validation profiles, all three former response models and four fixed/optional recent report timings. Separate brief additional grid import, persistent virtual import and reserve erosion.
+- Configurable offline import/feed-in prices (default EUR 0.33/0.082 per kWh), explicit incremental electricity and forgone feed-in costs, heat opportunity cost, break-even relative to reference and a tariff-weighted capture preference index (not profit). Rank for inspection only; no automatic adoption.
+- New background comparison button, sensor and observer event; no live control, calibration, guard, reserve helper, runtime shadow rotation or database schema changes.
+
 ## 0.3.15 – Offline feedback-confirmed rise and reserve braking
 - Four virtual candidates increase in nominal watts only on distinct, sufficiently recent complete feedback and verified modeled response, with additional reserve-aware braking and a causal uncertainty-buffer comparison. Preserve the two v0.3.14 reference controllers.
 - Cross six strategies with eight fictional scenarios, three alternative electrical response profiles and fixed/observed report timing. Separately report steady-positive import vs transient faults, with constant-plateau and near-reserve tests. No real response parameters inferred or automatically selected.

@@ -453,6 +453,17 @@
           "limited": "Nur eingeschränkte Meldestatistik",
           "error": "Meldestatistik fehlgeschlagen"
         }
+      },
+      "economics": {
+        "name": "PV-Wirtschaftlichkeit – Simulation",
+        "state": {
+          "idle": "Bereit",
+          "running": "Wirtschaftlichkeit wird simuliert",
+          "completed": "Wirtschaftlichkeitssimulation abgeschlossen",
+          "limited": "Wirtschaftlichkeitssimulation – begrenzte Aussagekraft",
+          "no_data": "Keine auswertbaren Daten",
+          "failed": "Wirtschaftlichkeitssimulation fehlgeschlagen"
+        }
       }
     },
     "button": {
@@ -506,6 +517,9 @@
       },
       "optimization_start": {
         "name": "Regelparameter virtuell optimieren"
+      },
+      "economics_start": {
+        "name": "PV-Wirtschaftlichkeit simulieren (alle Phasen)"
       }
     }
   },
@@ -528,14 +542,18 @@
           "history_offset_hours": "PV-Historie: Ende vor so vielen Stunden",
           "history_hold_s": "PV-Historie: maximale angenommene Haltedauer eines Werts (s)",
           "grid_import_entity": "Separater Netzbezug (W oder kW, optional)",
-          "history_scan_days": "Automatische PV-Historiensuche: Tage"
+          "history_scan_days": "Automatische PV-Historiensuche: Tage",
+          "economic_import_eur_kwh": "Strombezugspreis (EUR/kWh)",
+          "economic_export_eur_kwh": "Einspeisevergütung (EUR/kWh)"
         },
         "data_description": {
           "history_hours": "1–24 Stunden; liest nur die vorhandene Recorder-Historie des ausgewählten Netzsensors.",
           "history_offset_hours": "0 = bis etwa jetzt (60 s Abstand zur Aufzeichnung); 24 = Ende vor einem Tag. Ältere Auswahl nur bei vorhandener Historie.",
           "history_hold_s": "Nur Offline-Annahme (1–60 s), keine Live-Meldefrist. Größere Lücken werden ausgelassen; Recorder-Zustandsänderungen beweisen keine frischen Meldungen.",
           "grid_import_entity": "Nur bei getrennten nichtnegativen Sensoren: oben Einspeisung auswählen, Vorzeichen Einspeisung +. Beide Werte werden unabhängig geprüft; Netzleistung = Einspeisung minus Bezug.",
-          "history_scan_days": "1–10 Tage; vollständige Stundenfenster. Auswertung rein virtuell, keine Änderung des Reserve-Helfers."
+          "history_scan_days": "1–10 Tage; vollständige Stundenfenster. Auswertung rein virtuell, keine Änderung des Reserve-Helfers.",
+          "economic_import_eur_kwh": "Nur für den virtuellen Wirtschaftlichkeitsvergleich. Standard 0,33; keine Änderung der Regelung oder Schutzgrenzen.",
+          "economic_export_eur_kwh": "Nur für den virtuellen Wirtschaftlichkeitsvergleich. Standard 0,082; keine Pelletkosten unterstellt."
         }
       }
     },
@@ -544,7 +562,8 @@
       "invalid_grid_source": "Netzsensor fehlt oder ist bereits einer Heizstabmessung zugeordnet.",
       "reserve_required": "Bitte einen Zahlen-Helfer für die Überschussreserve auswählen.",
       "reserve_missing": "Der ausgewählte Zahlen-Helfer existiert nicht.",
-      "invalid_split_grid": "Bei getrennten Sensoren zwei verschiedene Entitäten auswählen und Vorzeichen Einspeisung + verwenden."
+      "invalid_split_grid": "Bei getrennten Sensoren zwei verschiedene Entitäten auswählen und Vorzeichen Einspeisung + verwenden.",
+      "invalid_economic_tariffs": "Tarife müssen als endliche, nichtnegative Zahlen in EUR/kWh angegeben werden (0–10)."
     }
   }
 }

@@ -15,7 +15,7 @@ from .grid_cadence import MIN_INTERVALS, percentile
 from .strategy_cadence import AdaptiveRiseGate
 from .strategy_optimization import Trend, Parameters, limit_targets
 from .virtual_feedback import PHASES, VirtualPlant, clamp, nominal_power, nominal_level
-from .response_policy import FeedbackPolicy, QUALITY_STRATEGIES, RESPONSE_MODELS
+from .response_policy import FeedbackPolicy, FEEDBACK_STRATEGIES, RESPONSE_MODELS, shortened_age_limit
 
 EVENT = "virtual_closed_loop_comparison"
 DT = .2
@@ -96,7 +96,7 @@ def scenarios(config, reserve):
 
 def simulate(config, reserve, timing, scenario, strategy, trace=False, response="legacy"):
     model_response=RESPONSE_MODELS[response]
-    policy=FeedbackPolicy(strategy) if strategy in QUALITY_STRATEGIES else None
+    policy=FeedbackPolicy(strategy) if strategy in FEEDBACK_STRATEGIES else None
     reconstruct, dwell = (True,0) if policy else STRATEGIES[strategy]
     guarded=strategy in ("adaptive_guarded","guarded_nominal_ceiling")
     nominal_ceiling=strategy=="guarded_nominal_ceiling"
@@ -128,6 +128,12 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False, response=
     totals["steady_positive_extra_import_wh"]=0.
     totals["steady_positive_reserve_consumption_wh"]=0.
     steady_positive_peak=0.
+    # Evaluation only: sustained modeled incremental import above 10 W.
+    # Accumulate energy after 20 continuous seconds, not isolated spikes
+    # or the household's pre-existing net import.
+    import_streak=longest_import_streak=0
+    totals["persistent_extra_import_wh"]=0.
+    persistent_import_ticks=0
     split=bool(config.import_entity)
     def enqueue(arrival, stamp, role, value):
         heapq.heappush(queue, (arrival, stamp, role, value))
@@ -185,6 +191,7 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False, response=
             learned_stamp=new_stamp
         learned=percentile(learned_intervals,.5) if (guarded or policy) and len(learned_intervals)>=5 else None
         age_limit=min(MAX_GRID_AGE_S,max(2.,1.5*learned+1.)) if learned and guarded else MAX_GRID_AGE_S
+        age_limit=shortened_age_limit(strategy,learned,age_limit)
         valid=last_complete is not None and t-last_complete[0]<age_limit
         reported_import=bool(latest_import and latest_import[1])
         targets=ZERO
@@ -304,6 +311,14 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False, response=
                 steady_positive_peak=max(steady_positive_peak,parts["modeled_extra_import_w"])
                 counters["steady_positive_import_ticks"]+=parts["modeled_extra_import_w"]>1.
         counters["extra_import_ticks"]+=parts["modeled_extra_import_w"]>1.
+        if parts["modeled_extra_import_w"]>10.:
+            import_streak+=1
+            longest_import_streak=max(longest_import_streak,import_streak)
+            if import_streak*DT>20.:
+                totals["persistent_extra_import_wh"]+=parts["modeled_extra_import_w"]*DT/3600
+                persistent_import_ticks+=1
+        else:
+            import_streak=0
         active=sum(targets)>0
         counters["target_starts"]+=active and not previous_active
         previous_active=active
@@ -332,6 +347,8 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False, response=
             "steady_positive_peak_extra_import_w":round(steady_positive_peak,3),
             "steady_positive_import_seconds":round(counters["steady_positive_import_ticks"]*DT,3),
             "extra_import_seconds":round(counters["extra_import_ticks"]*DT,3),
+            "longest_extra_import_above_10w_s":round(longest_import_streak*DT,3),
+            "persistent_extra_import_seconds":round(persistent_import_ticks*DT,3),
             "unavailable_input_seconds":round(counters["unavailable_input_ticks"]*DT,3),
             "rotations":rotations,"initial_phase":1,"invariant_ok":not any(counters[k] for k in (*INVARIANTS,"rise_without_new_feedback_ticks")),
             "adaptive_confirmation":gate.diagnostics() if gate else None,

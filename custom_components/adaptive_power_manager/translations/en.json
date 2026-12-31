@@ -453,6 +453,17 @@
           "limited": "Limited report statistics",
           "error": "Report statistics failed"
         }
+      },
+      "economics": {
+        "name": "PV economics – simulation",
+        "state": {
+          "idle": "Ready",
+          "running": "Simulating economics",
+          "completed": "Economics simulation complete",
+          "limited": "Economics simulation – limited evidence",
+          "no_data": "No usable data",
+          "failed": "Economics simulation failed"
+        }
       }
     },
     "button": {
@@ -506,6 +517,9 @@
       },
       "optimization_start": {
         "name": "Optimize control parameters virtually"
+      },
+      "economics_start": {
+        "name": "Simulate PV economics (all phases)"
       }
     }
   },
@@ -528,14 +542,18 @@
           "history_offset_hours": "PV history: end offset (hours)",
           "history_hold_s": "PV history: maximum assumed state hold (s)",
           "grid_import_entity": "Separate grid import (W or kW, optional)",
-          "history_scan_days": "Automatic PV history search: days"
+          "history_scan_days": "Automatic PV history search: days",
+          "economic_import_eur_kwh": "Grid import price (EUR/kWh)",
+          "economic_export_eur_kwh": "Feed-in tariff (EUR/kWh)"
         },
         "data_description": {
           "history_hours": "1–24 hours; reads only the selected grid sensor's retained Recorder history.",
           "history_offset_hours": "0 = approximately now (60 s commit margin); 24 = one day ago. Older periods require retained history.",
           "history_hold_s": "Offline assumption only (1–60 s), not live report deadline. Larger gaps are excluded; Recorder state changes do not prove fresh reports.",
           "grid_import_entity": "For two nonnegative magnitude sensors only: select feed-in above and export positive. Both values checked independently; net export = feed-in minus import.",
-          "history_scan_days": "1–10 days, complete hourly windows. Diagnostic replay only; reserve helper remains unchanged."
+          "history_scan_days": "1–10 days, complete hourly windows. Diagnostic replay only; reserve helper remains unchanged.",
+          "economic_import_eur_kwh": "Offline economic comparison only. Default 0.33; no control or safety changes.",
+          "economic_export_eur_kwh": "Offline economic comparison only. Default 0.082; no pellet heat cost assumed."
         }
       }
     },
@@ -544,7 +562,8 @@
       "invalid_grid_source": "Grid sensor is missing or already assigned to a heater channel.",
       "reserve_required": "Select a number helper for the export reserve.",
       "reserve_missing": "The selected number helper does not exist.",
-      "invalid_split_grid": "For split sensors select two distinct entities and use export positive."
+      "invalid_split_grid": "For split sensors select two distinct entities and use export positive.",
+      "invalid_economic_tariffs": "Tariffs must be finite nonnegative numbers in EUR/kWh (0–10)."
     }
   }
 }
