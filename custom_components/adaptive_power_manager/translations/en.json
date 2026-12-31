@@ -506,6 +506,17 @@
       },
       "hardware_pv_test_cost": {
         "name": "PV hardware test – estimated electricity cost"
+      },
+      "hardware_dynamics": {
+        "name": "PV response dynamics – measurement comparison",
+        "state": {
+          "idle": "Ready",
+          "running": "Comparing response strategies",
+          "completed": "Measurement comparison complete",
+          "limited": "Measurement comparison complete – model assumptions",
+          "no_data": "No matching complete test runs",
+          "failed": "Measurement comparison failed"
+        }
       }
     },
     "button": {
@@ -577,6 +588,9 @@
       },
       "hardware_pv_test_variable_arm": {
         "name": "Arm variable-surplus PV hardware test for 60 s (grid import, no start)"
+      },
+      "hardware_dynamics_start": {
+        "name": "Compare PV response strategies from measurements"
       }
     }
   },

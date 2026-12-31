@@ -28,7 +28,7 @@ ENUMS={
 
 ENUMS.update({f"drift_l{p}":list(STATES) for p in PHASES})
 
-ANALYSES={"drift_history": "history", "drift_model": "simulation", "virtual_feedback": "feedback", "virtual_cascade": "cascade", "grid_history": "grid_history", "grid_search": "grid_search", "optimization": "optimization", "closed_loop": "closed_loop", "response_quality": "response_quality", "economics": "economics"}
+ANALYSES={"drift_history": "history", "drift_model": "simulation", "virtual_feedback": "feedback", "virtual_cascade": "cascade", "grid_history": "grid_history", "grid_search": "grid_search", "optimization": "optimization", "closed_loop": "closed_loop", "response_quality": "response_quality", "economics": "economics", "hardware_dynamics": "hardware_dynamics"}
 ENUMS.update({k:list(ANALYSIS_STATES) for k in ANALYSES})
 
 class APMSensor(APMEntity,SensorEntity):
@@ -57,10 +57,10 @@ class APMSensor(APMEntity,SensorEntity):
         data=self.coordinator.data or {}
         if self._key in ANALYSES:
             info=data.get("drift_analysis",{}).get(ANALYSES[self._key],{})
-            if self._key in ("grid_history","grid_search","optimization","closed_loop","response_quality","economics"):
+            if self._key in ("grid_history","grid_search","optimization","closed_loop","response_quality","economics","hardware_dynamics"):
                 return dict(info,diagnostic_only=True,eligible_for_live_curve=False,
                             eligible_for_live_control=False,mode={"grid_search":"historical_grid_search","grid_history":"historical_grid_replay",
-                                  "optimization":"virtual_strategy_optimization","closed_loop":"virtual_closed_loop_comparison","response_quality":"virtual_response_quality_comparison","economics":"virtual_pv_economic_comparison"}[self._key])
+                                  "optimization":"virtual_strategy_optimization","closed_loop":"virtual_closed_loop_comparison","response_quality":"virtual_response_quality_comparison","economics":"virtual_pv_economic_comparison","hardware_dynamics":"hardware_pv_dynamic_comparison"}[self._key])
             return dict(info,diagnostic_only=True,eligible_for_live_curve=False,
                         **({"eligible_for_live_control":False,"mode":"synthetic_only"}
                            if self._key in ("virtual_feedback","virtual_cascade") else {}))

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.21 – Offline dynamics comparison using complete measured test runs
+- Read-only pairing of matching completed v0.3.20 reference and variable profiles with verified all-phase off evidence. Replay recorded report cadence and voltage, frozen model support, observed response and power-ratio sensitivity; compare separate measured baselines and an approximate modeled reference.
+- Compare four causal modeled strategies, three response assumptions and a report-only gap scenario; bounded increases, no overlapping positive requests, two-vector modeled zero confirmation and fresh restart. Separate capture, fictional import, reserve erosion, command counts and model-fit error. No live recommendation/automatic adoption.
+- Background button and diagnostic sensor, existing observer event persistence; hardware tests, calibration, guard, live controller, shadow control and schema unchanged.
+
 ## 0.3.20 – Combined measured evidence and separately armed variable-surplus test
 - Merge stable measured knots from a matching completed reference and first-generation measured test, retaining the greater normalized value at shared knots, original observed bounds and conservative reaction wait. Reject inconsistent merges, retain labelled reference fallback, never recursively train on combined or variable-profile runs. Selected checked live calibration still takes precedence.
 - Keep the original 480-second total profile for direct comparisons against both runs; add an independently armed 480-second variable-surplus profile with lower peak fictional demand. No automatic start, concurrent phases or changes to safety guards, zero verification, reserve, energy or time limits.

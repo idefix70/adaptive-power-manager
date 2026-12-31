@@ -506,6 +506,17 @@
       },
       "hardware_pv_test_cost": {
         "name": "PV-Hardwaretest – Stromkosten geschätzt"
+      },
+      "hardware_dynamics": {
+        "name": "PV-Regeldynamik – Messdatenvergleich",
+        "state": {
+          "idle": "Bereit",
+          "running": "Regelstrategien werden verglichen",
+          "completed": "Messdatenvergleich abgeschlossen",
+          "limited": "Messdatenvergleich abgeschlossen – Modellannahmen",
+          "no_data": "Keine passenden vollständigen Messfahrten",
+          "failed": "Messdatenvergleich fehlgeschlagen"
+        }
       }
     },
     "button": {
@@ -577,6 +588,9 @@
       },
       "hardware_pv_test_variable_arm": {
         "name": "PV-Hardwaretest Schwankungen 60 s freigeben (Netzbezug, noch kein Start)"
+      },
+      "hardware_dynamics_start": {
+        "name": "PV-Regeldynamik aus Messdaten vergleichen"
       }
     }
   },
