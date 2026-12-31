@@ -571,6 +571,9 @@
       },
       "hardware_pv_test_abort": {
         "name": "PV-Hardwaretest abbrechen"
+      },
+      "hardware_pv_test_measured_arm": {
+        "name": "PV-Hardwaretest mit Messmodell 60 s freigeben (Netzbezug, noch kein Start)"
       }
     }
   },

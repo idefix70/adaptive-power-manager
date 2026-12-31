@@ -805,7 +805,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             "reserve_entity":"input_number.reserve","zero_wait_s":2}
         helper=types.SimpleNamespace(state="50",attributes={"unit_of_measurement":"W"})
         self.hass.states["input_number.reserve"]=helper
-        base=time.time()+2
+        # Exact integer epoch: datetime.fromtimestamp rounds to microseconds;
+        # avoid an artificial sub-microsecond future report in the fake.
+        base=int(time.time())+3
         async def tick(t,export,import_w=0,heater=0,import_stamp=None):
             wall=base+t
             rd=readings(wall,{"slp1":heater})
@@ -876,7 +878,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.entry.options={"shadow_enabled":True,"grid_entity":"sensor.grid_power",
             "grid_sign":"export_positive","reserve_entity":"input_number.reserve","zero_wait_s":2}
         self.hass.states["input_number.reserve"]=types.SimpleNamespace(state="50",attributes={"unit_of_measurement":"W"})
-        base=time.time()+2
+        # Exact integer epoch: datetime.fromtimestamp rounds to microseconds;
+        # avoid an artificial sub-microsecond future report in the fake.
+        base=int(time.time())+3
         async def tick(t,export):
             wall=base+t
             rd=readings(wall)
@@ -1163,7 +1167,7 @@ class PackageTests(unittest.TestCase):
         for lang in ("de","en"):
             trans=json.loads((root/"translations"/f"{lang}.json").read_text())
             self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure","live_setup"})
-            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","response_quality_start","economics_start","hardware_pv_test_arm","hardware_pv_test_start","hardware_pv_test_abort","live_arm","live_start","live_abort","live_recover"})
+            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","response_quality_start","economics_start","hardware_pv_test_arm","hardware_pv_test_measured_arm","hardware_pv_test_start","hardware_pv_test_abort","live_arm","live_start","live_abort","live_recover"})
             self.assertIn("shadow_cascade",trans["entity"]["sensor"])
             self.assertIn("shadow_capture_fast",trans["entity"]["sensor"])
             self.assertIn("virtual_cascade",trans["entity"]["sensor"])

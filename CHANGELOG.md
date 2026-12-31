@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.19 – Measured-model supervised hardware test
+- Separate explicit measured-model arm button; retain the nominal reference and existing start/abort controls. Prefer the selected completed, checked live calibration; otherwise derive bounded test-only phase knots from stable independent reports in a matching completed reference test. No fallback to fictional or failed calibration data, extrapolation or curve promotion.
+- Voltage-adjusted conservative interpolation, real WP feedback, bounded rises after fresh post-ack vectors and measured confirmation delays; preserve previous guard, ownership, zero shutdown, reserve, synthetic profile, duration and energy checks.
+- Persist complete-profile capture, reserve erosion, fictional import, timing and matched reference comparison in existing observer events. No automatic live PV regulation or new database schema.
+
 ## 0.3.18 – Explicit supervised hardware PV feedback experiment
 - Separate expiring two-button authorization, shared persistent live interlock and fail-closed all-phase measured-zero protection. No automatic/resumed actuation, exclusive single-phase test sequence.
 - Short fictional gross-surplus profiles coupled to real SLP/ILP/WP/AP/VP and temperatures; actual grid reports remain unmodified and independently required. Compare real feedback and report timing, not a simultaneous three-phase trial.

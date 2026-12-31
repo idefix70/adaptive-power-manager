@@ -185,9 +185,12 @@ class HardwarePVTest:
     then requires fresh exact feedback at the new target. For a zero
     decision, the original all-phase confirmed shutdown is mandatory.
     """
-    def __init__(self,runner,plan,grid_reader,settings_ok=lambda:True,progress=lambda data:None):
+    def __init__(self,runner,plan,grid_reader,settings_ok=lambda:True,progress=lambda data:None,evidence=None):
         self.runner=runner
         self.plan=plan
+        self.evidence=evidence
+        self.model=None
+        self.model_ack=None
         self.io=RecordingIO(runner.io,grid_reader,plan)
         runner.io=self.io
         self.settings_ok=settings_ok
@@ -284,6 +287,7 @@ class HardwarePVTest:
             raise LiveFault("shutdown_unconfirmed",self.runner.shutdown_result.get("reason") or "")
         self.level=0.
         self.pending=None
+        self.model_ack=None
         if self.policy:
             self.policy.reset()
         self.trend=Trend()
@@ -313,6 +317,30 @@ class HardwarePVTest:
                 hi=mid-1
         return lo/2. if watts(lo/2.)>0 else 0.
 
+    def _modeled_power(self,level,voltage):
+        if self.model:
+            return self.model.upper(level,voltage)
+        return sum(nominal_watts(self.plan.caps,self._levels(level)))
+
+    def _model_budget(self,raw,measured,voltage,wall,fresh):
+        """Use measured knots and actual WP, never spend unobserved power.
+
+        Only positive model bias is carried forward; lower-than-model WP
+        cannot lower the model estimate or authorize beyond measured range.
+        A single bounded rise follows a fully advancing, post-ack vector.
+        """
+        current=self.model.upper(self.level,voltage)
+        bias=max(0.,measured-current) if self.level else 0.
+        budget=max(0.,raw-bias)
+        if measured>raw:
+            return min(self.level,self.model.level(budget,voltage))
+        if not fresh or (self.model_ack is not None and wall-self.model_ack<self.model.reaction_s):
+            return min(self.level,self.model.level(budget,voltage))
+        # Cap a rise in predicted watts and by observed reserve headroom.
+        # Do not consume the 50 W (or other configured) reserve itself.
+        budget=min(budget,current+500.,current+.8*max(0.,raw-measured))
+        return self.model.level(budget,voltage)
+
     async def _command(self,new,observed):
         self._clock()
         if new==self.level:
@@ -330,15 +358,20 @@ class HardwarePVTest:
         grid_stamp,complete,_,_=self._grid(wall)
         self.runner._guard(r,self._target(old),confirmed=True)
         self._clock()
-        measured=max(0.,self.runner._phase(r,self.phase)["wp"])
+        v=self.runner._phase(r,self.phase)
+        measured=max(0.,v["wp"])
         gross=self.plan.gross(self.phase,self.io.mono()-self.phase_start)
         raw=usable_surplus(gross,self.plan.reserve)
         if measured>gross or raw<=0:
             if old>0:
                 await self._zero("newer_zero_or_import")
             return
-        if sum(nominal_watts(self.plan.caps,self._levels(new)))>raw+1e-8:
-            await self._zero("newer_surplus_drop")
+        modeled=self._modeled_power(new,v["vp"])
+        current=self._modeled_power(old,v["vp"])
+        bias=max(0.,measured-current) if self.model and old else 0.
+        if modeled+bias>raw+1e-8:
+            if old>0:
+                await self._zero("newer_surplus_drop")
             return
         if new>old and (not complete or grid_stamp!=self.last_vector_grid or
                         measured>observed[self.phase-1]+1e-8):
@@ -350,7 +383,13 @@ class HardwarePVTest:
         except Exception as exc:
             raise LiveFault("command_failed",type(exc).__name__) from exc
         ack=self.io.wall()
-        self.policy.command(issue,self._levels(old),self._levels(new),observed,self.plan.caps)
+        if self.model:
+            self.model_ack=ack
+            # Both grid and heater report streams must advance beyond the
+            # service acknowledgement before the next increase is possible.
+            self.not_before_wall=ack
+        else:
+            self.policy.command(issue,self._levels(old),self._levels(new),observed,self.plan.caps)
         self.level=new
         self.pending=(old,new,ack,self.io.mono()+FEEDBACK_WAIT)
 
@@ -368,6 +407,8 @@ class HardwarePVTest:
             raise LiveFault("test_phase_not_authorized")
         self.phase=p
         self.io.phase=p
+        self.model=self.evidence.phases[p-1] if self.evidence else None
+        self.model_ack=None
         self.policy=FeedbackPolicy("capture_fast")
         self.trend=Trend()
         self.grid_progress.reset()
@@ -396,7 +437,7 @@ class HardwarePVTest:
                     (self.last_vector_stamps is None or
                      all(a>b for a,b in zip(stamps,self.last_vector_stamps))))
             raw_now=usable_surplus(gross,self.plan.reserve)
-            current=sum(nominal_watts(self.plan.caps,self._levels(self.level)))
+            current=self._modeled_power(self.level,v["vp"])
             # An actual import is expected in this separately armed test.
             # Only the fictional surplus minus real measured WP forms the
             # test regulator's net. The actual grid meter is still required
@@ -404,6 +445,31 @@ class HardwarePVTest:
             if self.level>0 and (raw_now<=0 or measured>gross or
                     self.pending is not None and current>raw_now+1e-6):
                 await self._zero("synthetic_zero_or_import")
+            elif self.pending is None and self.model:
+                # Always brake on the current budget; rising decisions use
+                # only full advancing post-command evidence and its age.
+                decision_raw=raw_now
+                up=False
+                if fresh:
+                    stamp=now-(wall-min(stamps))
+                    if not 0<=now-stamp<age_limit:
+                        raise LiveFault("test_feedback_vector_stale")
+                    sample_gross=self.plan.gross(p,max(0.,stamp-self.phase_start))
+                    decision_raw=min(raw_now,usable_surplus(sample_gross,self.plan.reserve))
+                    self.last_feedback=stamp
+                    self.last_vector_stamps=stamps
+                    self.last_vector_grid=grid_stamp
+                    up=True
+                elif self.level>0 and (self.last_feedback is None or now-self.last_feedback>=age_limit):
+                    # Do not declare a response stale simply because the
+                    # command acknowledgement is newer than the last vector;
+                    # however its post-ack age remains bounded by the same
+                    # pre-existing freshness limit, not the learned wait.
+                    if self.model_ack is None or wall-self.model_ack>=age_limit:
+                        raise LiveFault("test_feedback_vector_stale")
+                desired=self._model_budget(min(decision_raw,self.plan.caps[p-1]),measured,v["vp"],wall,up)
+                if desired!=self.level:
+                    await self._command(desired,wp)
             elif self.pending is None:
                 budget=min(current,raw_now)
                 up=False

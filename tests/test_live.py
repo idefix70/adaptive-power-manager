@@ -306,6 +306,66 @@ class LiveControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(io.commands)
         self.assertIsNone(c.guard.get())
 
+    async def test_measured_hardware_arm_requires_evidence_no_silent_fallback(self):
+        io=self.enable_hardware_test();c=self.manager.live
+        self.assertFalse(await c.test_arm_measured())
+        self.assertEqual(c.test_error,"test_no_valid_measured_model")
+        self.assertFalse(c.test_start());self.assertEqual(io.commands,[])
+        self.assertIsNone(c.guard.get())
+
+    async def test_measured_hardware_uses_reference_and_compares_without_promotion(self):
+        io=self.enable_hardware_test();c=self.manager.live
+        self.assertTrue(c.test_arm());self.assertTrue(c.test_start());await c.task
+        self.assertEqual(c.test_status,"completed",c.test_error)
+        first=c.test_details["run_id"];before=len(io.commands)
+        self.assertTrue(await c.test_arm_measured(),c.test_error)
+        self.assertEqual(len(io.commands),before)
+        self.assertEqual(c.test_details["model"]["source"],"completed_reference_test_only")
+        self.assertEqual(c.test_details["model"]["run_id"],first)
+        self.assertFalse(c.start())
+        self.assertTrue(c.test_start());await c.task
+        self.assertEqual(c.test_status,"completed",c.test_error)
+        self.assertEqual(c.test_shutdown,"confirmed")
+        self.assertIsNone(c.guard.get())
+        self.assertTrue(c.test_details["comparison"]["matched"])
+        self.assertEqual(c.test_details["comparison"]["reference"]["run_id"],first)
+        self.assertFalse(any(io.levels.values()))
+        with sqlite3.connect(self.manager.db.calibration) as db:
+            self.assertEqual(db.execute("select count(*) from current_live_curve").fetchone()[0],0)
+            self.assertEqual(db.execute("select count(*) from calibration_runs").fetchone()[0],0)
+        with sqlite3.connect(self.manager.db.observer) as db:
+            result=json.loads(db.execute("select details_json from observer_runs where event_type='hardware_pv_test_result' order by id desc limit 1").fetchone()[0])
+            self.assertEqual(result["variant"],"measured_feedback")
+            self.assertTrue(result["comparison"]["matched"])
+            self.assertFalse(result["eligible_for_live_control"] or result["eligible_for_live_curve"])
+
+    async def test_measured_hardware_uses_selected_real_calibration_if_available(self):
+        io=self.enable_hardware_test();c=self.manager.live
+        self.assertTrue(c.arm());self.assertTrue(c.start());await asyncio.wait_for(c.task,20)
+        self.assertEqual(c.status,"completed",c.error)
+        before=len(io.commands)
+        self.assertTrue(await c.test_arm_measured(),c.test_error)
+        self.assertEqual(len(io.commands),before)
+        self.assertEqual(c.test_details["model"]["source"],"selected_live_calibration")
+        self.assertIsNone(c.test_details["model"]["baseline_run_id"])
+        c.test_abort();self.assertFalse(c.test_start())
+
+    async def test_measured_arming_abort_while_loading_never_arms(self):
+        from unittest.mock import patch
+        io=self.enable_hardware_test();c=self.manager.live
+        original=self.manager._db;entered=asyncio.Event();resume=asyncio.Event()
+        from adaptive_power_manager.hardware_pv_model import load_evidence
+        async def hold(func,*args):
+            if func is load_evidence:
+                entered.set();await resume.wait()
+                return object() # not accessed after cancellation
+            return await original(func,*args)
+        with patch.object(self.manager,"_db",side_effect=hold):
+            task=asyncio.create_task(c.test_arm_measured());await asyncio.wait_for(entered.wait(),2)
+            self.assertFalse(c.arm());self.assertFalse(c.test_arm());self.assertFalse(c.test_start())
+            c.test_abort();resume.set();self.assertFalse(await task)
+        self.assertEqual(io.commands,[]);self.assertIsNone(c.guard.get())
+
     async def test_locked_default_arm_does_not_write(self):
         c=self.manager.live
         self.assertFalse(c.arm());self.assertFalse(c.start())

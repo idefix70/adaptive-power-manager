@@ -17,6 +17,7 @@ from .measurement import MeasurementTiming
 from .hardware_pv_test import (HardwarePVTest,prepare_test,START_EVENT as TEST_START_EVENT,
                               PHASE_EVENT as TEST_PHASE_EVENT,RESULT_EVENT as TEST_RESULT_EVENT)
 from .grid_source import read_grid
+from .hardware_pv_model import load_evidence,phase_metrics,summarize
 
 
 _LOGGER=logging.getLogger(__name__)
@@ -43,6 +44,8 @@ class LiveController:
         self.armed_mode=None
         self.operation=None
         self.test_plan=None
+        self.test_evidence=None
+        self.test_preparing=False
         self.test_status="locked"
         self.test_shutdown="idle"
         self.test_error=""
@@ -67,7 +70,7 @@ class LiveController:
 
     @property
     def reconfigure_blocked(self):
-        return self.busy or self.marker is not None or not self.guard_ok
+        return self.busy or self.test_preparing or self.marker is not None or not self.guard_ok
 
     def state(self):
         if self.marker and not self.busy:
@@ -142,7 +145,7 @@ class LiveController:
             _LOGGER.exception("Live calibration interlock unavailable")
 
     def arm(self):
-        if (self.profile is None or not self.guard_ok or self.marker or self.busy or self.sim_busy()
+        if (self.profile is None or not self.guard_ok or self.marker or self.busy or self.test_preparing or self.sim_busy()
                 or self.m._closing or self.reconfiguring or self.m._status!="monitoring"):
             return False
         try:
@@ -151,7 +154,7 @@ class LiveController:
         except Exception as exc:
             self.error=str(exc)[:180];self.fault_details=getattr(exc,"diagnostic",None);self.armed_until=0;self.publish();return False
         self.error="";self.fault_details=None;self.armed_until=time.monotonic()+ARM_SECONDS
-        self.armed_mode="calibration";self.test_plan=None
+        self.armed_mode="calibration";self.test_plan=None;self.test_evidence=None
         self.status="ready"
         self.publish()
         return True
@@ -171,13 +174,14 @@ class LiveController:
     def abort(self):
         self.armed_until=0;self.armed_mode=None;self.stop_requested=True;self.publish()
 
-    def _test_available(self):
+    def _test_available(self,allow_preparing=False):
         pending=getattr(self.m,"_grid_search_task",None)
         return bool(self.profile and self.guard_ok and not self.marker and not self.busy and not self.sim_busy()
+                    and (allow_preparing or not self.test_preparing)
                     and not self.m._closing and not self.reconfiguring and self.m._status=="monitoring"
                     and not getattr(self.m,"_analysis_running",False) and not (pending and not pending.done()))
 
-    def _hardware_test(self,plan):
+    def _hardware_test(self,plan,evidence=None):
         def settings_ok():
             try:
                 return prepare_test(self.m,self.profile)==plan
@@ -188,7 +192,7 @@ class LiveController:
         def progress(data):
             self.test_details.update(data)
             self.publish()
-        return HardwarePVTest(self.runner(),plan,grid,settings_ok,progress)
+        return HardwarePVTest(self.runner(),plan,grid,settings_ok,progress,evidence)
 
     def test_arm(self):
         if not self._test_available():
@@ -199,6 +203,7 @@ class LiveController:
         self.armed_until=0
         self.armed_mode=None
         self.test_plan=None
+        self.test_evidence=None
         self.stop_requested=False
         try:
             plan=prepare_test(self.m,self.profile)
@@ -215,18 +220,47 @@ class LiveController:
         self.test_error=""
         self.test_status="ready"
         self.test_shutdown="idle"
-        self.test_details={"plan":plan.metadata()}
+        self.test_details={"plan":plan.metadata(),"variant":"reference_nominal"}
         self.publish()
         return True
+
+    async def test_arm_measured(self):
+        """Explicit alternative authorization; model is loaded off-loop only
+        while no heater is owned. No silent nominal fallback or writes."""
+        if not self._test_available():
+            return False
+        self.armed_until=0;self.armed_mode=None;self.test_plan=None;self.test_evidence=None
+        self.test_preparing=True;self.stop_requested=False
+        try:
+            plan=prepare_test(self.m,self.profile)
+            evidence=await self.m._db(load_evidence,self.m.db,plan,self.profile,self.m.limit,self.m.margin)
+            if (self.stop_requested or not self._test_available(allow_preparing=True) or
+                    prepare_test(self.m,self.profile)!=plan):
+                raise LiveFault("test_preparation_cancelled_or_changed")
+            self._hardware_test(plan,evidence).preflight()
+            self.test_plan=plan;self.test_evidence=evidence
+            self.armed_mode="hardware_test";self.armed_until=time.monotonic()+ARM_SECONDS
+            self.test_status="ready";self.test_shutdown="idle";self.test_error=""
+            self.test_details={"plan":plan.metadata(),"variant":"measured_feedback", "model":evidence.metadata()}
+            return True
+        except Exception as exc:
+            self.test_status="failed";self.test_error=str(exc)[:180]
+            self.test_details={"variant":"measured_feedback","fault_details":getattr(exc,"diagnostic",{})}
+            return False
+        finally:
+            self.test_preparing=False
+            self.publish()
 
     def test_start(self):
         if (not self._test_available() or self.armed_mode!="hardware_test"
                 or self.armed_until<=time.monotonic() or self.test_plan is None):
             return False
         plan=self.test_plan
+        evidence=self.test_evidence
         self.armed_until=0
         self.armed_mode=None
         self.test_plan=None
+        self.test_evidence=None
         try:
             if prepare_test(self.m,self.profile)!=plan:
                 raise LiveFault("test_settings_changed")
@@ -240,16 +274,17 @@ class LiveController:
         self.test_status="running"
         self.test_shutdown="in_progress"
         self.test_error=""
-        self.test_details={"plan":plan.metadata()}
-        self.task=self.m.hass.async_create_task(self._run_hardware_test(plan),name=f"{DOMAIN} supervised PV hardware test")
+        self.test_details={"plan":plan.metadata(),"variant":"measured_feedback" if evidence else "reference_nominal",
+            "model":evidence.metadata() if evidence else None}
+        self.task=self.m.hass.async_create_task(self._run_hardware_test(plan,evidence),name=f"{DOMAIN} supervised PV hardware test")
         self.publish()
         return True
 
     def test_abort(self):
-        if (self.operation=="hardware_test" and self.busy) or self.armed_mode=="hardware_test":
+        if self.test_preparing or (self.operation=="hardware_test" and self.busy) or self.armed_mode=="hardware_test":
             self.abort()
 
-    async def _run_hardware_test(self,plan):
+    async def _run_hardware_test(self,plan,evidence=None):
         run_id=str(uuid.uuid4())
         self.test_details["run_id"]=run_id
         experiment=None
@@ -260,15 +295,19 @@ class LiveController:
         reason=""
         fault={}
         off_confirmed=False
+        metrics=[]
+        comparison=None
+        variant="measured_feedback" if evidence else "reference_nominal"
         try:
-            experiment=self._hardware_test(plan)
+            experiment=self._hardware_test(plan,evidence)
             experiment.preflight()
             await self.m._db(self.guard.reserve,run_id,self.fingerprint)
             owned=True
             self.marker={"run_id":run_id,"mapping":self.fingerprint,"state":"active","reason":""}
             await self.m._db(self.m.db.observer_event,time.time(),TEST_START_EVENT,
                 {"version":VERSION,"run_id":run_id,"mode":"supervised_hardware_test",
-                 "plan":plan.metadata(),"profile":self.profile.metadata(),"temperature_limit_c":self.m.limit,
+                 "plan":plan.metadata(),"variant":variant,"model":evidence.metadata() if evidence else None,
+                 "profile":self.profile.metadata(),"temperature_limit_c":self.m.limit,
                  "temperature_margin_c":self.m.margin,"eligible_for_live_curve":False,
                  "eligible_for_live_control":False})
             started=True
@@ -282,12 +321,14 @@ class LiveController:
                 # Only persist a phase batch when ALL phases have confirmed
                 # zero. No database waits are introduced while a heater is
                 # authorized nonzero. An error prevents the next phase.
-                await self.m._db(self.m.db.observer_event,time.time(),TEST_PHASE_EVENT,
-                    {"run_id":run_id,"phase":phase,"mode":"supervised_hardware_test",
-                     "eligible_for_live_curve":False,"eligible_for_live_control":False,
-                     "completed_phases":list(experiment.completed),"energy":experiment.io.energy(),
-                     "raw":experiment.io.rows,"commands":experiment.io.commands,
-                     "transitions":experiment.transitions})
+                batch={"run_id":run_id,"phase":phase,"mode":"supervised_hardware_test","variant":variant,
+                    "phase_start_mono":experiment.phase_start,
+                    "eligible_for_live_curve":False,"eligible_for_live_control":False,
+                    "completed_phases":list(experiment.completed),"energy":experiment.io.energy(),
+                    "raw":experiment.io.rows,"commands":experiment.io.commands,"transitions":experiment.transitions}
+                batch["profile_metrics"]=phase_metrics(batch,plan)
+                metrics.append(batch["profile_metrics"])
+                await self.m._db(self.m.db.observer_event,time.time(),TEST_PHASE_EVENT,batch)
                 experiment.io.rows=[]
                 experiment.io.commands=[]
                 experiment.transitions=[]
@@ -319,9 +360,16 @@ class LiveController:
                     reason=(reason+"; " if reason else "")+"test_recording_failed"
                 if started:
                     try:
+                        result=summarize(metrics)
+                        baseline=evidence.baseline if evidence else None
+                        comparison={"current":result,"reference":baseline,"matched":False}
+                        if status=="completed" and off_confirmed and result["complete"] and baseline and baseline["complete"]:
+                            comparison.update(matched=True,capture_delta_percentage_points=round(result["capture_pct"]-baseline["capture_pct"],3),
+                                fictional_import_delta_wh=round(result["fictional_import_wh"]-baseline["fictional_import_wh"],5))
                         await self.m._db(self.m.db.observer_event,time.time(),TEST_RESULT_EVENT,
                             {"run_id":run_id,"mode":"supervised_hardware_test","status":status,"reason":reason,
-                             "plan":plan.metadata(),"fault_details":fault,"completed_phases":list(experiment.completed),
+                             "plan":plan.metadata(),"variant":variant,"model":evidence.metadata() if evidence else None,
+                             "comparison":comparison,"fault_details":fault,"completed_phases":list(experiment.completed),
                              "shutdown":dict(experiment.runner.shutdown_result),"energy":experiment.io.energy(),
                              "raw":experiment.io.rows,"commands":experiment.io.commands,"transitions":experiment.transitions,
                              "eligible_for_live_control":False,"eligible_for_live_curve":False})
@@ -352,7 +400,7 @@ class LiveController:
             if experiment is not None:
                 self.test_details.update(experiment.io.energy(),completed_phases=list(experiment.completed),
                     shutdown=dict(experiment.runner.shutdown_result),fault_details=fault,
-                    requested_pct=0. if off_confirmed else None,phase=None)
+                    requested_pct=0. if off_confirmed else None,phase=None,comparison=comparison)
             self.publish()
         if cancelled:
             raise asyncio.CancelledError
