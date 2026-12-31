@@ -517,6 +517,17 @@
           "no_data": "Keine passenden vollständigen Messfahrten",
           "failed": "Messdatenvergleich fehlgeschlagen"
         }
+      },
+      "hardware_response": {
+        "name": "PV-Reaktionsmodell – Gegenprüfung",
+        "state": {
+          "idle": "Bereit",
+          "running": "Reaktionsmodell wird gegengeprüft",
+          "completed": "Gegenprüfung abgeschlossen",
+          "limited": "Gegenprüfung abgeschlossen – begrenzte Aussagekraft",
+          "no_data": "Keine passenden vollständigen Messfahrten",
+          "failed": "Gegenprüfung fehlgeschlagen"
+        }
       }
     },
     "button": {
@@ -591,6 +602,9 @@
       },
       "hardware_dynamics_start": {
         "name": "PV-Regeldynamik aus Messdaten vergleichen"
+      },
+      "hardware_response_start": {
+        "name": "PV-Reaktionsmodell mit Messfahrten gegenprüfen"
       }
     }
   },

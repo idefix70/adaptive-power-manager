@@ -517,6 +517,17 @@
           "no_data": "No matching complete test runs",
           "failed": "Measurement comparison failed"
         }
+      },
+      "hardware_response": {
+        "name": "PV response model – held-out validation",
+        "state": {
+          "idle": "Ready",
+          "running": "Validating response model",
+          "completed": "Validation complete",
+          "limited": "Validation complete – limited evidence",
+          "no_data": "No matching complete test runs",
+          "failed": "Validation failed"
+        }
       }
     },
     "button": {
@@ -591,6 +602,9 @@
       },
       "hardware_dynamics_start": {
         "name": "Compare PV response strategies from measurements"
+      },
+      "hardware_response_start": {
+        "name": "Cross-check PV response model with measured runs"
       }
     }
   },

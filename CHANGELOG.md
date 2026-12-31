@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.22 – Held-out empirical WP-report response validation
+- Reuse complete compatible v0.3.18–0.3.20 archives; exclude a whole test run from each fit. Derive stable monotone training-only WP knots and interval-censored rise/zero timing from distinct actual WP reports. Model nonzero reductions with an explicitly unvalidated zero-response proxy where evidence is insufficient. Report-clock estimate, not physical switching latency.
+- Compare archived actual command sequences against the two response hypotheses on shared in-support report intervals, with coverage, MAE/RMSE, transient error, bias and signed energy error. No interpolation outside observed positive support. Compare four strategies on held-out profile clocks across nine empirical timing/power sensitivities and one report-only outage, with modeled WP separate from command confirmation and no automatic adoption.
+- New background diagnostic button, sensor, and archived event. Existing v0.3.21 analysis, real test, live guard, calibration, shadow and DB schema unchanged.
+
 ## 0.3.21 – Offline dynamics comparison using complete measured test runs
 - Read-only pairing of matching completed v0.3.20 reference and variable profiles with verified all-phase off evidence. Replay recorded report cadence and voltage, frozen model support, observed response and power-ratio sensitivity; compare separate measured baselines and an approximate modeled reference.
 - Compare four causal modeled strategies, three response assumptions and a report-only gap scenario; bounded increases, no overlapping positive requests, two-vector modeled zero confirmation and fresh restart. Separate capture, fictional import, reserve erosion, command counts and model-fit error. No live recommendation/automatic adoption.

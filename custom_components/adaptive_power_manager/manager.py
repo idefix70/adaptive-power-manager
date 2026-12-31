@@ -36,9 +36,10 @@ from .response_comparison import EVENT as RESPONSE_QUALITY_EVENT, compare_respon
 from .economic_comparison import EVENT as ECONOMIC_EVENT, Tariffs, compare_economics
 from .grid_cadence import GridCadenceMonitor, source_signature
 from .hardware_pv_dynamics import EVENT as DYNAMICS_EVENT, compare_dynamics
+from .hardware_pv_response import EVENT as RESPONSE_VALIDATION_EVENT, compare_response
 
 EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test", "cascade": "virtual_cascade_test",
-          "grid_history":GRID_HISTORY_EVENT,"grid_search":GRID_SEARCH_EVENT,"optimization":OPTIMIZATION_EVENT,"closed_loop":CLOSED_LOOP_EVENT,"response_quality":RESPONSE_QUALITY_EVENT,"economics":ECONOMIC_EVENT,"hardware_dynamics":DYNAMICS_EVENT}
+          "grid_history":GRID_HISTORY_EVENT,"grid_search":GRID_SEARCH_EVENT,"optimization":OPTIMIZATION_EVENT,"closed_loop":CLOSED_LOOP_EVENT,"response_quality":RESPONSE_QUALITY_EVENT,"economics":ECONOMIC_EVENT,"hardware_dynamics":DYNAMICS_EVENT,"hardware_response":RESPONSE_VALIDATION_EVENT}
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -208,7 +209,7 @@ class Manager(DataUpdateCoordinator):
             self._publish()
 
     def start_grid_search(self,kind="grid_search"):
-        if kind not in ("grid_search","optimization","closed_loop","response_quality","economics","hardware_dynamics"):
+        if kind not in ("grid_search","optimization","closed_loop","response_quality","economics","hardware_dynamics","hardware_response"):
             return False
         if (self._closing or self._analysis_running or self.live.busy
                 or self._sim_task is not None and not self._sim_task.done()
@@ -234,6 +235,8 @@ class Manager(DataUpdateCoordinator):
                 report=await self.hass.async_add_executor_job(virtual_analysis)
             elif kind=="feedback":
                 report=await self.hass.async_add_executor_job(virtual_feedback_test)
+            elif kind=="hardware_response":
+                report=await self.hass.async_add_executor_job(compare_response,self.db.observer)
             elif kind=="hardware_dynamics":
                 # Only the mapping-scoped archived events, no current helper,
                 # live profile, grid telemetry, or command interface needed.
