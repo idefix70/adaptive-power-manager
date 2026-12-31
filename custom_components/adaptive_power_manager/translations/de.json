@@ -410,6 +410,17 @@
           "failed": "Historiensuche fehlgeschlagen"
         }
       },
+      "response_quality": {
+        "name": "PV-Regelqualität – Simulation",
+        "state": {
+          "idle": "Bereit",
+          "running": "Regelqualität wird simuliert",
+          "completed": "Regelqualitätssimulation abgeschlossen",
+          "limited": "Regelqualitätssimulation – begrenzte Aussagekraft",
+          "no_data": "Keine auswertbaren Daten",
+          "failed": "Regelqualitätssimulation fehlgeschlagen"
+        }
+      },
       "closed_loop": {
         "name": "PV-Regelkreis – Simulation",
         "state": {
@@ -486,6 +497,9 @@
       },
       "grid_search_start": {
         "name": "PV-Historie automatisch durchsuchen und simulieren"
+      },
+      "response_quality_start": {
+        "name": "PV-Regelqualität simulieren (alle Phasen)"
       },
       "closed_loop_start": {
         "name": "Geschlossenen PV-Regelkreis simulieren (alle Phasen)"

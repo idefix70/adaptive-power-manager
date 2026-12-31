@@ -15,6 +15,7 @@ from .grid_cadence import MIN_INTERVALS, percentile
 from .strategy_cadence import AdaptiveRiseGate
 from .strategy_optimization import Trend, Parameters, limit_targets
 from .virtual_feedback import PHASES, VirtualPlant, clamp, nominal_power, nominal_level
+from .response_policy import FeedbackPolicy, QUALITY_STRATEGIES, RESPONSE_MODELS
 
 EVENT = "virtual_closed_loop_comparison"
 DT = .2
@@ -93,8 +94,10 @@ def scenarios(config, reserve):
     )
 
 
-def simulate(config, reserve, timing, scenario, strategy, trace=False):
-    reconstruct, dwell = STRATEGIES[strategy]
+def simulate(config, reserve, timing, scenario, strategy, trace=False, response="legacy"):
+    model_response=RESPONSE_MODELS[response]
+    policy=FeedbackPolicy(strategy) if strategy in QUALITY_STRATEGIES else None
+    reconstruct, dwell = (True,0) if policy else STRATEGIES[strategy]
     guarded=strategy in ("adaptive_guarded","guarded_nominal_ceiling")
     nominal_ceiling=strategy=="guarded_nominal_ceiling"
     cascade = Cascade()
@@ -116,13 +119,25 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False):
     previous_active = False
     totals["guard_withheld_budget_wh"]=0.
     last_valid = False
-    peak = peak_reserve = 0.
+    peak = peak_reserve = steady_peak = 0.
+    last_truth=None
+    steady_since=0.
+    totals["steady_extra_import_wh"]=0.
+    totals["steady_reference_usable_wh"]=0.
+    totals["steady_usable_capture_wh"]=0.
+    totals["steady_positive_extra_import_wh"]=0.
+    totals["steady_positive_reserve_consumption_wh"]=0.
+    steady_positive_peak=0.
     split=bool(config.import_entity)
     def enqueue(arrival, stamp, role, value):
         heapq.heappush(queue, (arrival, stamp, role, value))
     for k in range(round(len(scenario.values)/DT)):
         t=k*DT
         truth=scenario.values[min(int(t+1e-8),len(scenario.values)-1)]
+        if last_truth is None or truth!=last_truth:
+            steady_since=t
+        last_truth=truth
+        steady=t-steady_since>=20.
         hidden_heat=tuple(p.power for p in plants)
         # Exact fractional report schedule, sampled at the next integration
         # tick (<= DT quantization). All same-packet values share acquisition.
@@ -168,8 +183,8 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False):
                 else:
                     learned_intervals.clear()
             learned_stamp=new_stamp
-        learned=percentile(learned_intervals,.5) if guarded and len(learned_intervals)>=5 else None
-        age_limit=min(MAX_GRID_AGE_S,max(2.,1.5*learned+1.)) if learned else MAX_GRID_AGE_S
+        learned=percentile(learned_intervals,.5) if (guarded or policy) and len(learned_intervals)>=5 else None
+        age_limit=min(MAX_GRID_AGE_S,max(2.,1.5*learned+1.)) if learned and guarded else MAX_GRID_AGE_S
         valid=last_complete is not None and t-last_complete[0]<age_limit
         reported_import=bool(latest_import and latest_import[1])
         targets=ZERO
@@ -177,6 +192,7 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False):
         gross=net=None
         observed=ZERO
         allow_up=False
+        advancing_feedback=False
         if not valid:
             counters["unavailable_input_ticks"]+=1
             if last_valid:
@@ -185,8 +201,11 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False):
             trend=Trend()
             if gate:
                 gate.reset()
+            if policy:
+                policy.reset()
         else:
             stamp,net,observed,applied=last_complete
+            advancing_feedback=last_used_stamp is None or stamp>last_used_stamp
             gross=net+sum(observed) if reconstruct else net
             raw=usable_surplus(gross,reserve)
             trend.observe(stamp,gross)
@@ -208,6 +227,9 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False):
             allow_up=True
             if gate:
                 budget,allow_up=gate.step(stamp,budget,MAX_GRID_AGE_S)
+            if policy:
+                budget,allow_up=policy.budget(t,stamp,net,observed,levels,applied,raw,
+                    trend.falling_w_s,learned,config.caps,reserve)
             if reported_import or net<0:
                 # Any delivered newer import report can stop the commands
                 # before its companion arrives. It cannot authorize a rise.
@@ -216,6 +238,8 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False):
                 reported_import=True
                 if gate:
                     gate.qualification.reset()
+                if policy:
+                    policy.pending=None
             targets=limit_targets(targets,cascade.order,budget,old_engaged,config.hysteresis_w)
             cascade.engaged=sum(x>0 for x in targets)
             last_used_stamp=stamp
@@ -227,6 +251,10 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False):
             base=nominal_power(p.phase,100.)
             if target<=0:
                 level=0.
+            elif policy:
+                level=nominal_level(p.phase,target/config.caps[i]*base)
+                if not allow_up:
+                    level=min(level,levels[i])
             else:
                 ff=nominal_level(p.phase,target/config.caps[i]*base)
                 if target==last_targets[i]:
@@ -249,9 +277,11 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False):
             drift,voltage=p.disturb(scenario.plant,t)
             expected=nominal_power(p.phase,level)/base*config.caps[i]*drift*(voltage/230)**2
             # Same time constant as legacy 1s fictional model (at DT=1).
-            p.power+=(expected-p.power)*(1-(1-1/(2+p.phase))**DT)
+            p.power=model_response.advance(p.power,expected,p.phase,DT)
             if level==0 and p.power<.01:
                 p.power=0.
+        if policy:
+            policy.command(t,before,levels,observed,config.caps)
         heat=sum(p.power for p in plants)
         parts=power_components(truth,reserve,heat)
         for key,value in parts.items():
@@ -260,6 +290,19 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False):
         totals["reference_net_import_wh"]+=max(0.,-truth)*DT/3600
         peak=max(peak,parts["modeled_extra_import_w"])
         peak_reserve=max(peak_reserve,parts["modeled_reserve_consumption_w"])
+        # Evaluation only; never supplied to a policy. Stable-reference
+        # seconds start 20s after an external reference change.
+        if steady:
+            totals["steady_extra_import_wh"]+=parts["modeled_extra_import_w"]*DT/3600
+            totals["steady_reference_usable_wh"]+=parts["usable_surplus_w"]*DT/3600
+            totals["steady_usable_capture_wh"]+=parts["modeled_usable_capture_w"]*DT/3600
+            counters["steady_import_ticks"]+=parts["modeled_extra_import_w"]>1.
+            steady_peak=max(steady_peak,parts["modeled_extra_import_w"])
+            if truth>reserve:
+                totals["steady_positive_extra_import_wh"]+=parts["modeled_extra_import_w"]*DT/3600
+                totals["steady_positive_reserve_consumption_wh"]+=parts["modeled_reserve_consumption_w"]*DT/3600
+                steady_positive_peak=max(steady_positive_peak,parts["modeled_extra_import_w"])
+                counters["steady_positive_import_ticks"]+=parts["modeled_extra_import_w"]>1.
         counters["extra_import_ticks"]+=parts["modeled_extra_import_w"]>1.
         active=sum(targets)>0
         counters["target_starts"]+=active and not previous_active
@@ -271,6 +314,7 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False):
         counters["allocation_order_violations"]+=any(ordered[i]>0 and
             any(ordered[j]<config.caps[cascade.order[j]-1]-1e-7 for j in range(i)) for i in (1,2))
         counters["unqualified_level_increase_ticks"]+=not allow_up and any(a>b+1e-8 for a,b in zip(levels,before))
+        counters["rise_without_new_feedback_ticks"]+=bool(policy) and not advancing_feedback and any(a>b+1e-8 for a,b in zip(levels,before))
         if trace and k%25==0:
             traces.append({"t_s":round(t,3),"reference_without_heaters_w":round(truth,3),
                 "net_meter_w":round(truth-sum(hidden_heat),3),
@@ -284,11 +328,15 @@ def simulate(config, reserve, timing, scenario, strategy, trace=False):
                 "lead":cascade.lead})
     return {**{k:round(v,5) for k,v in totals.items()},**dict(counters),
             "peak_modeled_extra_import_w":round(peak,3),"peak_reserve_erosion_w":round(peak_reserve,3),
+            "steady_peak_extra_import_w":round(steady_peak,3),"steady_import_seconds":round(counters["steady_import_ticks"]*DT,3),
+            "steady_positive_peak_extra_import_w":round(steady_positive_peak,3),
+            "steady_positive_import_seconds":round(counters["steady_positive_import_ticks"]*DT,3),
             "extra_import_seconds":round(counters["extra_import_ticks"]*DT,3),
             "unavailable_input_seconds":round(counters["unavailable_input_ticks"]*DT,3),
-            "rotations":rotations,"initial_phase":1,"invariant_ok":not any(counters[k] for k in INVARIANTS),
+            "rotations":rotations,"initial_phase":1,"invariant_ok":not any(counters[k] for k in (*INVARIANTS,"rise_without_new_feedback_ticks")),
             "adaptive_confirmation":gate.diagnostics() if gate else None,
-            "learned_complete_interval_median_s":percentile(learned_intervals,.5), "trace":traces}
+            "learned_complete_interval_median_s":percentile(learned_intervals,.5),
+            "response_profile":response,"feedback_policy":policy.diagnostics() if policy else None,"trace":traces}
 
 
 def compare_closed_loop(config,reserve,profile,progress=lambda done,total:None):

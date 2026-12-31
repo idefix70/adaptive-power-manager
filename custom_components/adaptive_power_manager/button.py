@@ -32,6 +32,8 @@ class APMButton(APMEntity,ButtonEntity):
             self.coordinator.start_grid_search("optimization")
         elif self._key=="closed_loop_start":
             self.coordinator.start_grid_search("closed_loop")
+        elif self._key=="response_quality_start":
+            self.coordinator.start_grid_search("response_quality")
         elif self._key=="live_arm":
             self.coordinator.live.arm()
         elif self._key=="live_start":
@@ -42,4 +44,4 @@ class APMButton(APMEntity,ButtonEntity):
             self.coordinator.live.recover()
 
 async def async_setup_entry(hass,entry,async_add_entities):
-    async_add_entities([APMButton(entry.runtime_data,key) for key in ("simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","live_arm","live_start","live_abort","live_recover")])
+    async_add_entities([APMButton(entry.runtime_data,key) for key in ("simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","response_quality_start","live_arm","live_start","live_abort","live_recover")])

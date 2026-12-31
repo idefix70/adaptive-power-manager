@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.15 – Offline feedback-confirmed rise and reserve braking
+- Four virtual candidates increase in nominal watts only on distinct, sufficiently recent complete feedback and verified modeled response, with additional reserve-aware braking and a causal uncertainty-buffer comparison. Preserve the two v0.3.14 reference controllers.
+- Cross six strategies with eight fictional scenarios, three alternative electrical response profiles and fixed/observed report timing. Separately report steady-positive import vs transient faults, with constant-plateau and near-reserve tests. No real response parameters inferred or automatically selected.
+- New background comparison, sensor and observer event; preserve old diagnostics, live calibration, actuator services, shadow runtime, safety gates and DB schema.
+
 ## 0.3.14 – Offline closed-loop PV comparison
 - Add isolated fictional grid/plant feedback loop, exact fractional report schedule with 0.2 s model ticks; compare 1/2/3/6 s and optionally a recent measured-pair timing profile.
 - Recent bounded paired timing and report-skew diagnostics alongside previous long-window counters. Compare six strategies with six fictional profiles including missing grid and heater feedback. Report modeled import/heat/reserve, invariants and rotation without automatic selection.

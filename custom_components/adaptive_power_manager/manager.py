@@ -31,10 +31,11 @@ from .shadow import ShadowCascade
 from .strategy_optimization import EVENT as OPTIMIZATION_EVENT, prior_search, history_cases
 from .strategy_cadence import optimize_cadence
 from .closed_loop import EVENT as CLOSED_LOOP_EVENT, compare_closed_loop
+from .response_comparison import EVENT as RESPONSE_QUALITY_EVENT, compare_response_quality
 from .grid_cadence import GridCadenceMonitor, source_signature
 
 EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test", "cascade": "virtual_cascade_test",
-          "grid_history":GRID_HISTORY_EVENT,"grid_search":GRID_SEARCH_EVENT,"optimization":OPTIMIZATION_EVENT,"closed_loop":CLOSED_LOOP_EVENT}
+          "grid_history":GRID_HISTORY_EVENT,"grid_search":GRID_SEARCH_EVENT,"optimization":OPTIMIZATION_EVENT,"closed_loop":CLOSED_LOOP_EVENT,"response_quality":RESPONSE_QUALITY_EVENT}
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -199,7 +200,7 @@ class Manager(DataUpdateCoordinator):
             self._publish()
 
     def start_grid_search(self,kind="grid_search"):
-        if kind not in ("grid_search","optimization","closed_loop"):
+        if kind not in ("grid_search","optimization","closed_loop","response_quality"):
             return False
         if (self._closing or self._analysis_running or self.live.busy
                 or self._sim_task is not None and not self._sim_task.done()
@@ -225,11 +226,11 @@ class Manager(DataUpdateCoordinator):
                 report=await self.hass.async_add_executor_job(virtual_analysis)
             elif kind=="feedback":
                 report=await self.hass.async_add_executor_job(virtual_feedback_test)
-            elif kind in ("grid_history","grid_search","optimization","closed_loop"):
+            elif kind in ("grid_history","grid_search","optimization","closed_loop","response_quality"):
                 options=dict(getattr(self.entry,"options",{}))
                 try:
                     config=ShadowConfig.from_options(options)
-                    replay_opts=ReplayOptions.from_options(options) if kind!="closed_loop" else None
+                    replay_opts=ReplayOptions.from_options(options) if kind not in ("closed_loop","response_quality") else None
                 except (ValueError,TypeError) as exc:
                     raise HistoryError("history_options_invalid") from exc
                 if (not config.grid_entity or any(e and e in self.mapping.values()
@@ -250,7 +251,7 @@ class Manager(DataUpdateCoordinator):
                             self._publish()
                     report=await search_history(self.hass,config,replay_opts,reserve,time.time(),
                                                 lambda:self._closing or self.live.busy,progress)
-                elif kind in ("optimization","closed_loop"):
+                elif kind in ("optimization","closed_loop","response_quality"):
                     # Freeze a read-only current-session snapshot for the
                     # additional cadence-matched fictional profiles. Never
                     # borrow stale timing from another entity mapping.
@@ -274,12 +275,14 @@ class Manager(DataUpdateCoordinator):
                     def publish_progress(done,total):
                         if not self._closing and self._analysis[kind].get("status")=="running":
                             self._analysis[kind]["progress"]=({"trials_tested":done,"trials_total":total}
-                                if kind=="closed_loop" else {"candidates_tested":done,"candidates_total":total})
+                                if kind in ("closed_loop","response_quality") else {"candidates_tested":done,"candidates_total":total})
                             self._publish()
                     def progress(done,total):
                         loop.call_soon_threadsafe(publish_progress,done,total)
                     if kind=="closed_loop":
                         report=await self.hass.async_add_executor_job(compare_closed_loop,config,reserve,cadence,progress)
+                    elif kind=="response_quality":
+                        report=await self.hass.async_add_executor_job(compare_response_quality,config,reserve,cadence,progress)
                     else:
                         report=await self.hass.async_add_executor_job(
                             optimize_cadence,config,reserve,replay_opts,cases,history_status,progress,cadence)

@@ -410,6 +410,17 @@
           "failed": "Historical search failed"
         }
       },
+      "response_quality": {
+        "name": "PV response quality – simulation",
+        "state": {
+          "idle": "Ready",
+          "running": "Simulating response quality",
+          "completed": "Response quality simulation complete",
+          "limited": "Response quality simulation – limited evidence",
+          "no_data": "No usable data",
+          "failed": "Response quality simulation failed"
+        }
+      },
       "closed_loop": {
         "name": "PV closed loop – simulation",
         "state": {
@@ -486,6 +497,9 @@
       },
       "grid_search_start": {
         "name": "Search PV history and simulate"
+      },
+      "response_quality_start": {
+        "name": "Simulate PV response quality (all phases)"
       },
       "closed_loop_start": {
         "name": "Simulate closed PV control loop (all phases)"
