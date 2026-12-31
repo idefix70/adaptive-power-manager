@@ -464,6 +464,20 @@
           "no_data": "No usable data",
           "failed": "Economics simulation failed"
         }
+      },
+      "shadow_capture_fast": {
+        "name": "Fast PV shadow controller",
+        "state": {
+          "disabled": "Disabled",
+          "waiting_for_data": "Waiting for valid grid power",
+          "blocked": "Paused – plant or telemetry",
+          "active": "Virtually active",
+          "zero_wait": "Waiting for confirmed zero",
+          "idle": "No surplus",
+          "storage_error": "Storage error – paused",
+          "config_error": "Invalid settings",
+          "waiting_for_reserve": "Waiting for valid export reserve helper"
+        }
       }
     },
     "button": {

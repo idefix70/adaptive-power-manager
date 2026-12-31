@@ -28,6 +28,7 @@ from .grid_history import (EVENT as GRID_HISTORY_EVENT, ReplayOptions, HistoryEr
                            MAX_RESERVE_W, recorder_records, replay)
 from .grid_search import EVENT as GRID_SEARCH_EVENT, search_history
 from .shadow import ShadowCascade
+from .shadow_fast import FastShadowExperiment
 from .strategy_optimization import EVENT as OPTIMIZATION_EVENT, prior_search, history_cases
 from .strategy_cadence import optimize_cadence
 from .closed_loop import EVENT as CLOSED_LOOP_EVENT, compare_closed_loop
@@ -91,6 +92,7 @@ class Manager(DataUpdateCoordinator):
         self._analysis={kind:{"status":"idle","summary":None,"error":None} for kind in EVENTS}
         self.live=LiveController(self,fingerprint)
         self.shadow=ShadowCascade()
+        self.shadow_fast=FastShadowExperiment()
         self.grid_cadence=GridCadenceMonitor(hass)
 
     async def _db(self,func,*args):
@@ -100,6 +102,7 @@ class Manager(DataUpdateCoordinator):
     async def start(self):
         await self._db(self.db.initialize)
         await self.shadow.restore(self)
+        await self.shadow_fast.restore(self)
         await self._db(self.db.observer_event,time.time(),"startup",{"version":VERSION,
             "source_count":len(self.mapping),"live_calibration_supported":LIVE_CALIBRATION_SUPPORTED,
             "electric_max_age_s":ELECTRIC_MAX_AGE,"temperature_max_age_s":self.temperature_max_age,
@@ -136,6 +139,7 @@ class Manager(DataUpdateCoordinator):
             calibration_error_w=self.calibration_error_w,temperature_max_age_s=self.temperature_max_age,
             drift_analysis=self._analysis.copy(),
             shadow_cascade=self.shadow.status,shadow_details=self.shadow.summary,
+            shadow_capture_fast=self.shadow_fast.status,shadow_capture_details=self.shadow_fast.public_summary,
             grid_report_cadence=self.grid_cadence.summary.get("status"),grid_cadence_details=self.grid_cadence.summary,
             **self.live.data()))
 
@@ -197,7 +201,9 @@ class Manager(DataUpdateCoordinator):
                 if self.grid_cadence.summary.get("status")!="error":
                     _LOGGER.exception("Grid report-cadence diagnostic unavailable")
                 self.grid_cadence.summary={"status":"error","diagnostic_only":True}
-            await self.shadow.update(self,readings,wall,mono)
+            await self.shadow.update(self,readings,wall,mono,
+                                     observation_clock=lambda:(time.time(),time.monotonic()))
+            await self.shadow_fast.update(self,self.shadow,wall,mono)
             self._publish()
 
     def start_grid_search(self,kind="grid_search"):
@@ -483,6 +489,10 @@ class Manager(DataUpdateCoordinator):
                     await self.grid_cadence.publish_if_due(self,time.time(),time.monotonic(),force=True)
                 except Exception:
                     _LOGGER.exception("Unable to persist grid-cadence shutdown diagnostic")
+                try:
+                    await self.shadow_fast.flush(self,time.time(),time.monotonic(),"shutdown")
+                except Exception:
+                    _LOGGER.exception("Unable to persist capture-fast shadow shutdown diagnostic")
                 await self._db(self.db.observer_event,time.time(),"shutdown",{"version":VERSION})
                 events=self.observer.drift.finish_all(time.time(),"observer_shutdown")
                 if events:

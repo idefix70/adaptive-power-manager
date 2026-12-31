@@ -796,6 +796,111 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
             self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
 
+    async def test_capture_fast_shadow_read_only_and_independent_rotation(self):
+        from adaptive_power_manager.shadow_fast import FastShadowExperiment,restore_fast_rotation,EVENT,SEED,ROTATION
+        from adaptive_power_manager.shadow import restore_rotation
+        before=self.manager.live.data().copy()
+        self.entry.options={"shadow_enabled":True,"grid_entity":"sensor.export",
+            "grid_import_entity":"sensor.import","grid_sign":"export_positive",
+            "reserve_entity":"input_number.reserve","zero_wait_s":2}
+        helper=types.SimpleNamespace(state="50",attributes={"unit_of_measurement":"W"})
+        self.hass.states["input_number.reserve"]=helper
+        base=time.time()+2
+        async def tick(t,export,import_w=0,heater=0,import_stamp=None):
+            wall=base+t
+            rd=readings(wall,{"slp1":heater})
+            self.manager._preflight,_=preflight(rd,95,2)
+            self.manager._status="monitoring"
+            for entity,value,ts in (("sensor.export",export,wall),
+                    ("sensor.import",import_w,wall if import_stamp is None else base+import_stamp)):
+                if value is None:
+                    self.hass.states.pop(entity,None)
+                else:
+                    self.hass.states[entity]=types.SimpleNamespace(state=str(value),
+                        attributes={"unit_of_measurement":"W"},last_reported=datetime.fromtimestamp(ts,timezone.utc))
+            await self.manager.shadow.update(self.manager,rd,wall,float(t))
+            await self.manager.shadow_fast.update(self.manager,self.manager.shadow,wall,float(t))
+            self.manager._publish()
+            return self.manager.shadow_fast.summary
+        for t in range(0,40):
+            r=await tick(t,1800)
+        self.assertEqual(self.manager.data["shadow_capture_fast"],"active")
+        self.assertTrue(r["feedback_is_simulated"])
+        self.assertFalse(r["eligible_for_live_control"] or r["eligible_for_live_curve"])
+        self.assertGreater(r["comparison_energy"]["legs"]["capture_fast"]["modeled_usable_capture_wh"],0.)
+        self.assertEqual(helper.state,"50")
+        self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(1,0))
+        self.assertEqual(await self.manager._db(restore_fast_rotation,self.manager.db),(1,0))
+        # Invalid real heater telemetry immediately stops virtual experiment,
+        # without treating an interruption as a completed heating cycle.
+        r=await tick(40,0,heater=10)
+        self.assertEqual(self.manager.data["shadow_capture_fast"],"blocked")
+        self.assertEqual(sum(r["modeled_output_pct"].values()),0.)
+        self.assertEqual(await self.manager._db(restore_fast_rotation,self.manager.db),(1,0))
+        for t in range(41,81):
+            r=await tick(t,1800)
+        for t in range(81,132):
+            r=await tick(t,0)
+        self.assertEqual(await self.manager._db(restore_fast_rotation,self.manager.db),(2,1))
+        self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(2,1))
+        # Restart of new experiment restores its own persisted lead.
+        experiment=FastShadowExperiment()
+        await experiment.restore(self.manager)
+        self.assertEqual((experiment.cascade.lead,experiment.cascade.cycles),(2,1))
+        self.manager.shadow_fast=experiment
+        await tick(132,1800)
+        self.assertEqual(self.manager.shadow_fast.cascade.lead,2)
+        r=await tick(133,1800,None)
+        self.assertEqual(self.manager.data["shadow_capture_fast"],"waiting_for_data")
+        self.assertEqual(sum(r["modeled_output_pct"].values()),0.)
+        self.assertEqual(await self.manager._db(restore_fast_rotation,self.manager.db),(2,1))
+        self.assertEqual(self.manager.live.data(),before)
+        with sqlite3.connect(self.manager.db.observer) as con:
+            self.assertEqual(con.execute("select count(*) from observer_runs where event_type=?",(SEED,)).fetchone()[0],1)
+            self.assertEqual(con.execute("select count(*) from observer_runs where event_type=?",(ROTATION,)).fetchone()[0],1)
+            rows=[json.loads(row[0]) for row in con.execute("select details_json from observer_runs where event_type=?",(EVENT,))]
+            self.assertTrue(rows)
+            self.assertTrue(all(not r["eligible_for_live_control"] for r in rows))
+            vectors=[v for row in rows for v in row.get("paired_vectors",[])]
+            self.assertTrue(vectors)
+            self.assertTrue(all(v["report_wall"]<=v["poll_wall"] for v in vectors))
+            self.assertTrue(all(row.get("dropped_paired_vectors",0)==0 for row in rows))
+        with sqlite3.connect(self.manager.db.calibration) as con:
+            self.assertEqual(con.execute("select count(*) from calibration_runs").fetchone()[0],0)
+            self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
+
+    async def test_capture_fast_rotation_storage_failure_does_not_change_reference_or_live(self):
+        from adaptive_power_manager.shadow_fast import ROTATION,restore_fast_rotation
+        from adaptive_power_manager.shadow import restore_rotation
+        before=self.manager.live.data().copy()
+        self.entry.options={"shadow_enabled":True,"grid_entity":"sensor.grid_power",
+            "grid_sign":"export_positive","reserve_entity":"input_number.reserve","zero_wait_s":2}
+        self.hass.states["input_number.reserve"]=types.SimpleNamespace(state="50",attributes={"unit_of_measurement":"W"})
+        base=time.time()+2
+        async def tick(t,export):
+            wall=base+t
+            rd=readings(wall)
+            self.manager._preflight,_=preflight(rd,95,2)
+            self.manager._status="monitoring"
+            self.hass.states["sensor.grid_power"]=types.SimpleNamespace(state=str(export),
+                attributes={"unit_of_measurement":"W"},last_reported=datetime.fromtimestamp(wall,timezone.utc))
+            await self.manager.shadow.update(self.manager,rd,wall,float(t))
+            await self.manager.shadow_fast.update(self.manager,self.manager.shadow,wall,float(t))
+        for t in range(40):
+            await tick(t,1800)
+        original=self.manager.db.observer_event
+        def fail_only_fast_rotation(ts,event_type,details):
+            if event_type==ROTATION:raise OSError("test storage failure")
+            return original(ts,event_type,details)
+        with unittest.mock.patch.object(self.manager.db,"observer_event",side_effect=fail_only_fast_rotation):
+            for t in range(40,95):
+                await tick(t,0)
+        self.assertEqual(self.manager.shadow_fast.status,"storage_error")
+        self.assertEqual(self.manager.shadow_fast.cascade.lead,1)
+        self.assertEqual(await self.manager._db(restore_fast_rotation,self.manager.db),(1,0))
+        self.assertEqual(await self.manager._db(restore_rotation,self.manager.db),(2,1))
+        self.assertEqual(self.manager.live.data(),before)
+
     async def test_shadow_round_robin_persists_and_never_acts(self):
         from adaptive_power_manager.shadow import restore_rotation, ShadowCascade
         from adaptive_power_manager.telemetry import preflight
@@ -1060,6 +1165,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure","live_setup"})
             self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","response_quality_start","economics_start","live_arm","live_start","live_abort","live_recover"})
             self.assertIn("shadow_cascade",trans["entity"]["sensor"])
+            self.assertIn("shadow_capture_fast",trans["entity"]["sensor"])
             self.assertIn("virtual_cascade",trans["entity"]["sensor"])
             self.assertIn("grid_history",trans["entity"]["sensor"])
             self.assertIn("grid_search",trans["entity"]["sensor"])

@@ -464,6 +464,20 @@
           "no_data": "Keine auswertbaren Daten",
           "failed": "Wirtschaftlichkeitssimulation fehlgeschlagen"
         }
+      },
+      "shadow_capture_fast": {
+        "name": "Schneller PV-Schattenregler",
+        "state": {
+          "disabled": "Deaktiviert",
+          "waiting_for_data": "Warte auf gültige Netzleistung",
+          "blocked": "Pausiert – reale Anlage oder Messdaten",
+          "active": "Virtuelle Heizleistung wird berechnet",
+          "zero_wait": "Virtueller Nullzustand wird bestätigt",
+          "idle": "Kein nutzbarer Überschuss",
+          "storage_error": "Speicherfehler – pausiert",
+          "config_error": "Konfiguration ungültig",
+          "waiting_for_reserve": "Warte auf gültigen Überschussreserve-Helfer"
+        }
       }
     },
     "button": {

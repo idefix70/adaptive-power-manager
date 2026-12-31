@@ -4,6 +4,7 @@ from .cascade import (Cascade, Model, ShadowConfig, ZERO, reserve_w,
                       usable_surplus, power_components, ROTATION_EVENT, SAMPLE_EVENT, HEAT_EVIDENCE_W)
 
 from .grid_source import PairProgress, read_grid
+from .shadow_fast import ShadowObservation
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ class ShadowCascade:
         self.model = Model()
         self.grid_progress=PairProgress()
         self.grid_context={}
+        self.observation=None
         self.config = None
         self.last_mono = None
         self.last_log = None
@@ -58,6 +60,7 @@ class ShadowCascade:
         self.last_mono = None
         self.grid_progress.reset()
         self.grid_context={}
+        self.observation=None
 
     def _data(self,status,reason,export=None,target=ZERO,power=ZERO,reserve=None):
         self.status,self.reason=status,reason
@@ -99,7 +102,8 @@ class ShadowCascade:
         if self.config:
             self.summary.update(zero_wait_s=self.config.zero_wait_s,hysteresis_w=self.config.hysteresis_w)
 
-    async def update(self,manager,readings,wall,mono):
+    async def update(self,manager,readings,wall,mono,observation_clock=None):
+        self.observation=None
         old_status=self.status
         old_reserve=self.reserve_value
         old_lead,old_cycles=self.cascade.lead,self.cascade.cycles
@@ -154,6 +158,7 @@ class ShadowCascade:
                 self._data("blocked","actual_heaters_or_telemetry_not_ready",reserve=reserve)
             else:
                 export,stamps,context,reason=read_grid(manager.hass,config,wall,manager.boot_wall)
+                capture_wall,capture_mono=observation_clock() if observation_clock else (wall,mono)
                 # Regressions are checked per source, not hidden by the other one.
                 stamp=self.grid_progress.update(stamps) if export is not None else None
                 if export is None:
@@ -202,6 +207,11 @@ class ShadowCascade:
                         rotation_saved = True
                     status="active" if surplus>0 else "zero_wait" if self.cascade.active else "idle"
                     self._data(status,None,export,target,power,reserve)
+                    # Exact validated snapshot for a second, independent
+                    # read-only experiment. No change to reference behavior.
+                    self.observation=ShadowObservation(export,stamps,self.grid_progress.last_pair,
+                        reserve,tuple(power),bool(context.get("grid_import_w") and context["grid_import_w"]>0),
+                        capture_wall,capture_mono)
             if (old_status!=self.status or old_reserve!=self.reserve_value or was_active!=self.cascade.active or rotated
                     or was_heated!=self.cascade.cycle_heated
                     or ignored_before!=self.cascade.ignored_no_heat_cycles

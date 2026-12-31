@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.17 – Read-only capture-fast shadow on actual grid reports
+- Run the diagnostic capture_fast policy alongside the existing shadow reference on its validated unheated net observations, with causal synthetic WP feedback sampled from a bounded past command history, learned report cadence, paired progress, fast zero virtual commands on import or stale data and separate persistent round-robin evidence. Existing reference and real safeguards are unchanged.
+- Add common-coverage energy/extra-import comparison, separate observer session and rotation events, bounded batched positive-surplus report vectors and throttled HA diagnostic display. No new DB schema and no live control or calibration changes.
+
 ## 0.3.16 – Offline tariff-weighted PV capture comparison
 - Compare the six v0.3.15 references with three new feedback-confirmed capture strategies, including faster expansion on advancing stable surplus reports, optional transient extra margin, and an earlier fictional stale-report timeout.
 - Add two fictional validation profiles, all three former response models and four fixed/optional recent report timings. Separate brief additional grid import, persistent virtual import and reserve erosion.
