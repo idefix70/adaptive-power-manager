@@ -244,6 +244,68 @@ class LiveControllerTests(unittest.IsolatedAsyncioTestCase):
         self.manager.live.runner=lambda:LiveRunner(io,self.manager.live.profile,95,2,
             lambda:self.manager.live.stop_requested or self.manager._closing)
         return io
+    def enable_hardware_test(self,fault=None):
+        from unittest.mock import patch
+        io=self.enable(fault)
+        self.entry.options={"grid_entity":"sensor.export","grid_import_entity":"sensor.import",
+            "grid_sign":"export_positive","reserve_entity":"input_number.reserve"}
+        self.hass.states["input_number.reserve"]=types.SimpleNamespace(state="50",attributes={"unit_of_measurement":"W"})
+        def read_grid(hass,config,wall,boot):
+            stamp=1000000+2*int(io.t/2)
+            return -700.,(stamp,stamp),{"grid_import_w":700.},None
+        patcher=patch("adaptive_power_manager.live_controller.read_grid",side_effect=read_grid)
+        patcher.start();self.addCleanup(patcher.stop)
+        return io
+    async def test_hardware_test_separate_authorization_owned_and_logged(self):
+        io=self.enable_hardware_test()
+        c=self.manager.live
+        self.assertFalse(c.test_start())
+        self.assertTrue(c.arm());self.assertFalse(c.test_start())
+        self.assertTrue(c.test_arm());self.assertFalse(c.start())
+        self.assertEqual(io.commands,[])
+        original=io.command
+        async def owned_command(p,v):
+            if v>0:
+                self.assertEqual(c.marker["state"],"active")
+                self.assertEqual(c.guard.get()["run_id"],c.marker["run_id"])
+            await original(p,v)
+        io.command=owned_command
+        self.assertTrue(c.test_start());self.assertFalse(c.test_start())
+        self.assertFalse(await self.manager.start_simulation())
+        await asyncio.wait_for(c.task,20)
+        self.assertEqual(c.test_status,"completed",c.test_error)
+        self.assertEqual(c.test_details["completed_phases"],[1,2,3])
+        self.assertEqual(c.test_shutdown,"confirmed")
+        self.assertIsNone(c.guard.get())
+        self.assertFalse(any(io.levels.values()))
+        with sqlite3.connect(self.manager.db.observer) as db:
+            rows=[(k,json.loads(v)) for k,v in db.execute("select event_type,details_json from observer_runs where event_type like 'hardware_pv_test_%' order by rowid")]
+            self.assertEqual([k for k,v in rows],["hardware_pv_test_started"]+["hardware_pv_test_phase"]*3+["hardware_pv_test_result"])
+            self.assertEqual([v["phase"] for k,v in rows[1:4]],[1,2,3])
+            self.assertTrue(all(not v["eligible_for_live_curve"] and not v["eligible_for_live_control"] for k,v in rows))
+            self.assertEqual(rows[-1][1]["shutdown"]["status"],"confirmed")
+        with sqlite3.connect(self.manager.db.calibration) as db:
+            self.assertEqual(db.execute("select count(*) from current_live_curve").fetchone()[0],0)
+            self.assertEqual(db.execute("select count(*) from calibration_runs").fetchone()[0],0)
+    async def test_hardware_test_fault_latches_and_blocks_both_modes(self):
+        io=self.enable_hardware_test("overload");c=self.manager.live
+        self.assertTrue(c.test_arm());self.assertTrue(c.test_start())
+        await asyncio.wait_for(c.task,20)
+        self.assertEqual(c.test_status,"failed")
+        self.assertIn("electrical_limit",c.test_error)
+        self.assertEqual(c.test_shutdown,"confirmed")
+        self.assertFalse(any(io.levels.values()))
+        self.assertEqual(c.guard.get()["state"],"latched")
+        self.assertFalse(c.test_arm());self.assertFalse(c.arm())
+        self.assertFalse(c.test_start());self.assertFalse(c.start())
+    async def test_hardware_test_changed_reserve_after_arm_never_writes(self):
+        io=self.enable_hardware_test();c=self.manager.live
+        self.assertTrue(c.test_arm())
+        self.hass.states["input_number.reserve"].state="100"
+        self.assertFalse(c.test_start())
+        self.assertFalse(io.commands)
+        self.assertIsNone(c.guard.get())
+
     async def test_locked_default_arm_does_not_write(self):
         c=self.manager.live
         self.assertFalse(c.arm());self.assertFalse(c.start())

@@ -478,6 +478,34 @@
           "config_error": "Konfiguration ungültig",
           "waiting_for_reserve": "Warte auf gültigen Überschussreserve-Helfer"
         }
+      },
+      "hardware_pv_test": {
+        "name": "PV-Hardwaretest – Status",
+        "state": {
+          "locked": "Gesperrt",
+          "ready": "Bereit",
+          "armed": "Hardwaretest freigegeben",
+          "running": "Beaufsichtigter Hardwaretest läuft",
+          "completed": "Hardwaretest abgeschlossen",
+          "aborted": "Hardwaretest abgebrochen",
+          "failed": "Hardwaretest fehlgeschlagen",
+          "interlocked": "Schutzsperre – manuelle Prüfung erforderlich"
+        }
+      },
+      "hardware_pv_test_shutdown": {
+        "name": "PV-Hardwaretest – Nullzustand",
+        "state": {
+          "idle": "Nicht geprüft",
+          "in_progress": "Wird geprüft",
+          "confirmed": "Gemessener Nullzustand bestätigt",
+          "unconfirmed": "Nullzustand NICHT bestätigt"
+        }
+      },
+      "hardware_pv_test_energy": {
+        "name": "PV-Hardwaretest – Heizenergie geschätzt"
+      },
+      "hardware_pv_test_cost": {
+        "name": "PV-Hardwaretest – Stromkosten geschätzt"
       }
     },
     "button": {
@@ -534,6 +562,15 @@
       },
       "economics_start": {
         "name": "PV-Wirtschaftlichkeit simulieren (alle Phasen)"
+      },
+      "hardware_pv_test_arm": {
+        "name": "PV-Hardwaretest 60 s freigeben (Netzbezug, noch kein Start)"
+      },
+      "hardware_pv_test_start": {
+        "name": "PV-Hardwaretest starten (3 Phasen nacheinander)"
+      },
+      "hardware_pv_test_abort": {
+        "name": "PV-Hardwaretest abbrechen"
       }
     }
   },

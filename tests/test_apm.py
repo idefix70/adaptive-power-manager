@@ -1163,7 +1163,7 @@ class PackageTests(unittest.TestCase):
         for lang in ("de","en"):
             trans=json.loads((root/"translations"/f"{lang}.json").read_text())
             self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure","live_setup"})
-            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","response_quality_start","economics_start","live_arm","live_start","live_abort","live_recover"})
+            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","response_quality_start","economics_start","hardware_pv_test_arm","hardware_pv_test_start","hardware_pv_test_abort","live_arm","live_start","live_abort","live_recover"})
             self.assertIn("shadow_cascade",trans["entity"]["sensor"])
             self.assertIn("shadow_capture_fast",trans["entity"]["sensor"])
             self.assertIn("virtual_cascade",trans["entity"]["sensor"])

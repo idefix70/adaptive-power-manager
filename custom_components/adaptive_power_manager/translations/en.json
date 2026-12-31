@@ -478,6 +478,34 @@
           "config_error": "Invalid settings",
           "waiting_for_reserve": "Waiting for valid export reserve helper"
         }
+      },
+      "hardware_pv_test": {
+        "name": "PV hardware test – status",
+        "state": {
+          "locked": "Locked",
+          "ready": "Ready",
+          "armed": "Hardware test armed",
+          "running": "Supervised hardware test running",
+          "completed": "Hardware test complete",
+          "aborted": "Hardware test aborted",
+          "failed": "Hardware test failed",
+          "interlocked": "Interlock – manual inspection required"
+        }
+      },
+      "hardware_pv_test_shutdown": {
+        "name": "PV hardware test – zero state",
+        "state": {
+          "idle": "Not checked",
+          "in_progress": "Checking",
+          "confirmed": "Measured zero state confirmed",
+          "unconfirmed": "Zero state NOT confirmed"
+        }
+      },
+      "hardware_pv_test_energy": {
+        "name": "PV hardware test – estimated heater energy"
+      },
+      "hardware_pv_test_cost": {
+        "name": "PV hardware test – estimated electricity cost"
       }
     },
     "button": {
@@ -534,6 +562,15 @@
       },
       "economics_start": {
         "name": "Simulate PV economics (all phases)"
+      },
+      "hardware_pv_test_arm": {
+        "name": "Arm PV hardware test for 60 s (grid import, no start)"
+      },
+      "hardware_pv_test_start": {
+        "name": "Start PV hardware test (3 phases sequentially)"
+      },
+      "hardware_pv_test_abort": {
+        "name": "Abort PV hardware test"
       }
     }
   },

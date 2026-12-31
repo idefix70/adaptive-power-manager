@@ -14,6 +14,10 @@ from .live_config import LiveProfile
 from .live_guard import LiveGuard
 from .live_runner import HALiveIO, LiveRunner, LiveFault
 from .measurement import MeasurementTiming
+from .hardware_pv_test import (HardwarePVTest,prepare_test,START_EVENT as TEST_START_EVENT,
+                              PHASE_EVENT as TEST_PHASE_EVENT,RESULT_EVENT as TEST_RESULT_EVENT)
+from .grid_source import read_grid
+
 
 _LOGGER=logging.getLogger(__name__)
 ARM_SECONDS=60
@@ -36,6 +40,13 @@ class LiveController:
             self.profile=None;self.profile_error=str(exc)
         self.task=None
         self.armed_until=0
+        self.armed_mode=None
+        self.operation=None
+        self.test_plan=None
+        self.test_status="locked"
+        self.test_shutdown="idle"
+        self.test_error=""
+        self.test_details={}
         self.reconfiguring=False
         self.stop_requested=False
         self.status="locked"
@@ -64,11 +75,28 @@ class LiveController:
         if not self.guard_ok or self.profile is None:
             return "locked"
         if self.busy:
+            if self.operation=="hardware_test":
+                return "locked"
             return "running" if self.status=="running" else self.status
         if self.armed_until>time.monotonic():
-            return "armed"
+            return "armed" if self.armed_mode=="calibration" else "locked"
         if self.status in ("completed","aborted","failed"):
             return self.status
+        return "ready"
+
+    def test_state(self):
+        if self.marker and not self.busy:
+            return "interlocked"
+        if not self.guard_ok or self.profile is None:
+            return "locked"
+        if self.busy and self.operation!="hardware_test":
+            return "locked"
+        if self.busy and self.operation=="hardware_test":
+            return self.test_status
+        if self.armed_until>time.monotonic():
+            return "armed" if self.armed_mode=="hardware_test" else "locked"
+        if self.test_status in ("completed","aborted","failed"):
+            return self.test_status
         return "ready"
 
     def data(self):
@@ -77,7 +105,11 @@ class LiveController:
                     live_error=self.error or self.profile_error,live_quality=self.quality,
                     live_fault_details=self.fault_details,
                     live_measurement_duration=self.measurement_duration,live_settling_duration=self.settling_duration,
-                    live_configured=self.profile is not None,live_guard=self.marker)
+                    live_configured=self.profile is not None,live_guard=self.marker,
+                    hardware_pv_test=self.test_state(),hardware_pv_test_shutdown=self.test_shutdown,
+                    hardware_pv_test_error=self.test_error,hardware_pv_test_details=self.test_details,
+                    hardware_pv_test_energy=self.test_details.get("measured_heater_energy_wh_estimate"),
+                    hardware_pv_test_cost=self.test_details.get("estimated_cost_if_all_grid_eur"))
 
     def publish(self):
         self.m._publish()
@@ -119,22 +151,211 @@ class LiveController:
         except Exception as exc:
             self.error=str(exc)[:180];self.fault_details=getattr(exc,"diagnostic",None);self.armed_until=0;self.publish();return False
         self.error="";self.fault_details=None;self.armed_until=time.monotonic()+ARM_SECONDS
+        self.armed_mode="calibration";self.test_plan=None
         self.status="ready"
         self.publish()
         return True
 
     def start(self):
         if (self.profile is None or not self.guard_ok or self.marker or self.busy or self.sim_busy()
-                or self.m._closing or self.reconfiguring or self.armed_until<=time.monotonic() or self.m._status!="monitoring"):
+                or self.m._closing or self.reconfiguring or self.armed_mode!="calibration"
+                or self.armed_until<=time.monotonic() or self.m._status!="monitoring"):
             return False
         self.armed_until=0;self.stop_requested=False
+        self.armed_mode=None;self.operation="calibration"
         self.status="running";self.error="";self.fault_details=None;self.shutdown="in_progress";self.count=0;self.quality=None;self.measurement_duration=None;self.settling_duration=None
         self.task=self.m.hass.async_create_task(self._run(),name=f"{DOMAIN} LIVE supervised calibration")
         self.publish()
         return True
 
     def abort(self):
-        self.armed_until=0;self.stop_requested=True;self.publish()
+        self.armed_until=0;self.armed_mode=None;self.stop_requested=True;self.publish()
+
+    def _test_available(self):
+        pending=getattr(self.m,"_grid_search_task",None)
+        return bool(self.profile and self.guard_ok and not self.marker and not self.busy and not self.sim_busy()
+                    and not self.m._closing and not self.reconfiguring and self.m._status=="monitoring"
+                    and not getattr(self.m,"_analysis_running",False) and not (pending and not pending.done()))
+
+    def _hardware_test(self,plan):
+        def settings_ok():
+            try:
+                return prepare_test(self.m,self.profile)==plan
+            except Exception:
+                return False
+        def grid(wall):
+            return read_grid(self.m.hass,plan.config,wall,self.m.boot_wall)
+        def progress(data):
+            self.test_details.update(data)
+            self.publish()
+        return HardwarePVTest(self.runner(),plan,grid,settings_ok,progress)
+
+    def test_arm(self):
+        if not self._test_available():
+            return False
+        # Separate, expiring authorization; does not initialize ownership
+        # or issue any command. The calibration start button is not usable
+        # with this authorization (and vice versa).
+        self.armed_until=0
+        self.armed_mode=None
+        self.test_plan=None
+        self.stop_requested=False
+        try:
+            plan=prepare_test(self.m,self.profile)
+            self._hardware_test(plan).preflight()
+        except Exception as exc:
+            self.test_error=str(exc)[:180]
+            self.test_status="failed"
+            self.test_details={"fault_details":getattr(exc,"diagnostic",{})}
+            self.publish()
+            return False
+        self.test_plan=plan
+        self.armed_mode="hardware_test"
+        self.armed_until=time.monotonic()+ARM_SECONDS
+        self.test_error=""
+        self.test_status="ready"
+        self.test_shutdown="idle"
+        self.test_details={"plan":plan.metadata()}
+        self.publish()
+        return True
+
+    def test_start(self):
+        if (not self._test_available() or self.armed_mode!="hardware_test"
+                or self.armed_until<=time.monotonic() or self.test_plan is None):
+            return False
+        plan=self.test_plan
+        self.armed_until=0
+        self.armed_mode=None
+        self.test_plan=None
+        try:
+            if prepare_test(self.m,self.profile)!=plan:
+                raise LiveFault("test_settings_changed")
+        except Exception as exc:
+            self.test_error=str(exc)[:180]
+            self.test_status="failed"
+            self.publish()
+            return False
+        self.stop_requested=False
+        self.operation="hardware_test"
+        self.test_status="running"
+        self.test_shutdown="in_progress"
+        self.test_error=""
+        self.test_details={"plan":plan.metadata()}
+        self.task=self.m.hass.async_create_task(self._run_hardware_test(plan),name=f"{DOMAIN} supervised PV hardware test")
+        self.publish()
+        return True
+
+    def test_abort(self):
+        if (self.operation=="hardware_test" and self.busy) or self.armed_mode=="hardware_test":
+            self.abort()
+
+    async def _run_hardware_test(self,plan):
+        run_id=str(uuid.uuid4())
+        self.test_details["run_id"]=run_id
+        experiment=None
+        owned=False
+        started=False
+        cancelled=False
+        status="failed"
+        reason=""
+        fault={}
+        off_confirmed=False
+        try:
+            experiment=self._hardware_test(plan)
+            experiment.preflight()
+            await self.m._db(self.guard.reserve,run_id,self.fingerprint)
+            owned=True
+            self.marker={"run_id":run_id,"mapping":self.fingerprint,"state":"active","reason":""}
+            await self.m._db(self.m.db.observer_event,time.time(),TEST_START_EVENT,
+                {"version":VERSION,"run_id":run_id,"mode":"supervised_hardware_test",
+                 "plan":plan.metadata(),"profile":self.profile.metadata(),"temperature_limit_c":self.m.limit,
+                 "temperature_margin_c":self.m.margin,"eligible_for_live_curve":False,
+                 "eligible_for_live_control":False})
+            started=True
+            # Initial durable marker and start record are prerequisites to
+            # *every* nonzero test command. Check again after awaited I/O.
+            experiment.preflight()
+            experiment.authorize()
+            await experiment._zero("initial_confirmed_zero")
+            for phase in (1,2,3):
+                await experiment.run_phase(phase)
+                # Only persist a phase batch when ALL phases have confirmed
+                # zero. No database waits are introduced while a heater is
+                # authorized nonzero. An error prevents the next phase.
+                await self.m._db(self.m.db.observer_event,time.time(),TEST_PHASE_EVENT,
+                    {"run_id":run_id,"phase":phase,"mode":"supervised_hardware_test",
+                     "eligible_for_live_curve":False,"eligible_for_live_control":False,
+                     "completed_phases":list(experiment.completed),"energy":experiment.io.energy(),
+                     "raw":experiment.io.rows,"commands":experiment.io.commands,
+                     "transitions":experiment.transitions})
+                experiment.io.rows=[]
+                experiment.io.commands=[]
+                experiment.transitions=[]
+            experiment._clock()
+            status="completed"
+        except asyncio.CancelledError:
+            status="aborted";reason="cancelled";cancelled=True
+        except LiveFault as exc:
+            status="aborted" if exc.code in ("manual_abort","test_energy_budget_reached") else "failed"
+            reason=str(exc)
+            fault={"code":exc.code,**exc.diagnostic}
+            _LOGGER.warning("PV hardware test stopped: %s",reason)
+        except Exception as exc:
+            status="failed";reason=str(exc)[:180];fault={"code":"unexpected_error","type":type(exc).__name__}
+            _LOGGER.exception("PV hardware test failed")
+        finally:
+            if owned and experiment is not None:
+                try:
+                    off_confirmed=await experiment.shutdown()
+                except BaseException:
+                    experiment.runner.shutdown_result={"status":"unconfirmed","reason":"cleanup_interrupted"}
+                    _LOGGER.critical("PV test shutdown interrupted; independent protection/manual shutdown required")
+                if not off_confirmed:
+                    status="failed"
+                    reason=(reason+"; " if reason else "")+"LIVE SHUTDOWN UNCONFIRMED"
+                    _LOGGER.critical("PV test zero not confirmed; independent protection/manual shutdown required")
+                if experiment.io.dropped:
+                    status="failed"
+                    reason=(reason+"; " if reason else "")+"test_recording_failed"
+                if started:
+                    try:
+                        await self.m._db(self.m.db.observer_event,time.time(),TEST_RESULT_EVENT,
+                            {"run_id":run_id,"mode":"supervised_hardware_test","status":status,"reason":reason,
+                             "plan":plan.metadata(),"fault_details":fault,"completed_phases":list(experiment.completed),
+                             "shutdown":dict(experiment.runner.shutdown_result),"energy":experiment.io.energy(),
+                             "raw":experiment.io.rows,"commands":experiment.io.commands,"transitions":experiment.transitions,
+                             "eligible_for_live_control":False,"eligible_for_live_curve":False})
+                    except Exception:
+                        status="failed";reason="Test database finalization failed"
+                        _LOGGER.exception("PV test finalization failed")
+                try:
+                    if off_confirmed and started and status in ("completed","aborted") and not cancelled:
+                        await self.m._db(self.guard.release,run_id,self.fingerprint)
+                        self.marker=None
+                    else:
+                        await self.m._db(self.guard.latch,run_id,reason or "manual_inspection_required")
+                        self.marker={"run_id":run_id,"mapping":self.fingerprint,"state":"latched","reason":reason}
+                except Exception:
+                    self.guard_ok=False
+                    self.marker={"run_id":run_id,"mapping":self.fingerprint,"state":"latched","reason":"guard_io_error"}
+                    status="failed";reason="Persistent guard error; manual inspection required"
+                    _LOGGER.exception("PV test ownership finalization failed")
+                self.test_shutdown="confirmed" if off_confirmed else "unconfirmed"
+            else:
+                self.test_shutdown="idle"
+                try:
+                    self.marker=await self.m._db(self.guard.get)
+                except Exception:
+                    self.guard_ok=False
+            self.test_status=status
+            self.test_error=reason
+            if experiment is not None:
+                self.test_details.update(experiment.io.energy(),completed_phases=list(experiment.completed),
+                    shutdown=dict(experiment.runner.shutdown_result),fault_details=fault,
+                    requested_pct=0. if off_confirmed else None,phase=None)
+            self.publish()
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def _run(self):
         runner=self.runner()

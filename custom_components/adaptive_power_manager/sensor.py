@@ -20,6 +20,8 @@ ENUMS={
  "calibration_shutdown":["idle","in_progress","confirmed","unconfirmed"],
  "calibration_fault_test_result":["idle","in_progress","passed","failed","incomplete"],
  "live_calibration":["locked","ready","armed","running","completed","aborted","failed","interlocked"],
+ "hardware_pv_test":["locked","ready","armed","running","completed","aborted","failed","interlocked"],
+ "hardware_pv_test_shutdown":["idle","in_progress","confirmed","unconfirmed"],
  "live_stage":["idle","coarse","check","refine"],
  "live_shutdown":["idle","in_progress","confirmed","unconfirmed"],
 }
@@ -84,6 +86,15 @@ class APMSensor(APMEntity,SensorEntity):
             return {"mode":"simulation","details":data.get("calibration_virtual_safety")}
         if self._key=="calibration_fault_test_result":
             return {"mode":"simulation","scenario":data.get("calibration_scenario")}
+        if self._key=="hardware_pv_test":
+            return dict(data.get("hardware_pv_test_details",{}),
+                error=data.get("hardware_pv_test_error"),guard=data.get("live_guard"),
+                shutdown=data.get("hardware_pv_test_shutdown"),
+                eligible_for_live_control=False,eligible_for_live_curve=False)
+        if self._key=="hardware_pv_test_energy":
+            return {"estimated":True,"energy_ceiling_wh":10000}
+        if self._key=="hardware_pv_test_cost":
+            return {"estimated":True,"assumption":"all measured heater energy purchased from grid"}
         if self._key=="live_calibration":
             return {"configured":data.get("live_configured"),"error":data.get("live_error"),
                     "guard":data.get("live_guard"),"quality":data.get("live_quality"),
@@ -100,7 +111,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
           "calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration","live_settling_duration","calibration_settling_duration"]
     keys.extend(f"drift_l{p}" for p in PHASES)
     keys.extend(ANALYSES)
-    keys.extend(("shadow_cascade","shadow_capture_fast","grid_report_cadence"))
-    async_add_entities([APMSensor(m,k,"s" if k.endswith(("_age","_duration")) else "%" if k in ("calibration_target","live_target") else None,
+    keys.extend(("shadow_cascade","shadow_capture_fast","grid_report_cadence","hardware_pv_test","hardware_pv_test_shutdown","hardware_pv_test_energy","hardware_pv_test_cost"))
+    async_add_entities([APMSensor(m,k,"Wh" if k=="hardware_pv_test_energy" else "EUR" if k=="hardware_pv_test_cost" else "s" if k.endswith(("_age","_duration")) else "%" if k in ("calibration_target","live_target") else None,
         diag=k not in ("calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_calibration","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration","live_settling_duration","calibration_settling_duration"))
         for k in keys])

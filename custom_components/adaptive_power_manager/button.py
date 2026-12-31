@@ -36,6 +36,12 @@ class APMButton(APMEntity,ButtonEntity):
             self.coordinator.start_grid_search("response_quality")
         elif self._key=="economics_start":
             self.coordinator.start_grid_search("economics")
+        elif self._key=="hardware_pv_test_arm":
+            self.coordinator.live.test_arm()
+        elif self._key=="hardware_pv_test_start":
+            self.coordinator.live.test_start()
+        elif self._key=="hardware_pv_test_abort":
+            self.coordinator.live.test_abort()
         elif self._key=="live_arm":
             self.coordinator.live.arm()
         elif self._key=="live_start":
@@ -46,4 +52,4 @@ class APMButton(APMEntity,ButtonEntity):
             self.coordinator.live.recover()
 
 async def async_setup_entry(hass,entry,async_add_entities):
-    async_add_entities([APMButton(entry.runtime_data,key) for key in ("simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","response_quality_start","economics_start","live_arm","live_start","live_abort","live_recover")])
+    async_add_entities([APMButton(entry.runtime_data,key) for key in ("simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","response_quality_start","economics_start","hardware_pv_test_arm","hardware_pv_test_start","hardware_pv_test_abort","live_arm","live_start","live_abort","live_recover")])

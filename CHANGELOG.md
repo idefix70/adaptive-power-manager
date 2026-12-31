@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.18 – Explicit supervised hardware PV feedback experiment
+- Separate expiring two-button authorization, shared persistent live interlock and fail-closed all-phase measured-zero protection. No automatic/resumed actuation, exclusive single-phase test sequence.
+- Short fictional gross-surplus profiles coupled to real SLP/ILP/WP/AP/VP and temperatures; actual grid reports remain unmodified and independently required. Compare real feedback and report timing, not a simultaneous three-phase trial.
+- Conservative 10 kWh planning ceiling (not a consumption target or guaranteed physical cap), elapsed and estimated heater-energy budget, estimated cost at configured import tariff; raw telemetry and command/confirmation evidence in existing observer events. No calibration-curve publication, no live PV production controller and no DB schema changes.
+
 ## 0.3.17 – Read-only capture-fast shadow on actual grid reports
 - Run the diagnostic capture_fast policy alongside the existing shadow reference on its validated unheated net observations, with causal synthetic WP feedback sampled from a bounded past command history, learned report cadence, paired progress, fast zero virtual commands on import or stale data and separate persistent round-robin evidence. Existing reference and real safeguards are unchanged.
 - Add common-coverage energy/extra-import comparison, separate observer session and rotation events, bounded batched positive-surplus report vectors and throttled HA diagnostic display. No new DB schema and no live control or calibration changes.
