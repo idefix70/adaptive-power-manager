@@ -256,6 +256,66 @@ class LiveControllerTests(unittest.IsolatedAsyncioTestCase):
         patcher=patch("adaptive_power_manager.live_controller.read_grid",side_effect=read_grid)
         patcher.start();self.addCleanup(patcher.stop)
         return io
+    async def test_adaptive_requires_compatible_archives_no_fallback(self):
+        io=self.enable_hardware_test();c=self.manager.live
+        self.assertFalse(await c.test_arm_measured("variable_steps","adaptive_750"))
+        self.assertIn("archives_required",c.test_error)
+        self.assertFalse(c.test_start());self.assertEqual(io.commands,[])
+        self.assertIsNone(c.guard.get())
+
+    async def test_adaptive_separate_arm_and_matched_completed_peer(self):
+        from unittest.mock import patch
+        from test_hardware_pv_adaptive import fixture_adaptive
+        io=self.enable_hardware_test();c=self.manager.live
+        evidence=fixture_adaptive()
+        original=io.command
+        async def owned(p,v):
+            if v>0:
+                self.assertEqual(c.guard.get()["state"],"active")
+            await original(p,v)
+        io.command=owned
+        with patch("adaptive_power_manager.live_controller.load_adaptive_evidence",return_value=evidence):
+            self.assertFalse(c.test_start())
+            self.assertTrue(await c.test_arm_measured("variable_steps","adaptive_750"),c.test_error)
+            self.assertEqual(io.commands,[])
+            self.assertFalse(c.start())
+            self.assertTrue(c.test_start())
+            self.assertFalse(c.test_start())
+            await c.task
+            self.assertEqual(c.test_status,"completed",c.test_error)
+            self.assertEqual(c.test_shutdown,"confirmed")
+            self.assertEqual(c.test_details["comparison"]["adaptive_pair"]["status"],"waiting_for_matching_completed_peer")
+            first=c.test_details["run_id"];before=len(io.commands)
+            self.assertFalse(c.test_start())
+            self.assertTrue(await c.test_arm_measured("variable_steps","adaptive_1000"),c.test_error)
+            self.assertEqual(len(io.commands),before)
+            self.assertTrue(c.test_start())
+            await c.task
+            self.assertEqual(c.test_status,"completed",c.test_error)
+            self.assertFalse(any(io.levels.values()))
+            self.assertIsNone(c.guard.get())
+            comparison=c.test_details["comparison"]["adaptive_pair"]
+            self.assertEqual(comparison["status"],"matched_settings_test_pair")
+            self.assertEqual(comparison["comparison"]["adaptive_750"]["run_id"],first)
+            self.assertEqual(comparison["comparison"]["adaptive_1000"]["run_id"],c.test_details["run_id"])
+            self.assertEqual([x["phase"] for x in comparison["comparison"]["phases"]],[1,2,3])
+            self.assertTrue(comparison["not_a_live_recommendation"])
+            # Changing the reserve or the frozen strategy while an arm is
+            # pending cannot start a real-mode test.
+            before=len(io.commands)
+            self.assertTrue(await c.test_arm_measured("variable_steps","adaptive_750"))
+            self.hass.states["input_number.reserve"].state="100"
+            self.assertFalse(c.test_start())
+            self.assertEqual(before,len(io.commands))
+        with sqlite3.connect(self.manager.db.calibration) as db:
+            self.assertEqual(db.execute("select count(*) from current_live_curve").fetchone()[0],0)
+        with sqlite3.connect(self.manager.db.observer) as db:
+            results=[json.loads(r[0]) for r in db.execute("select details_json from observer_runs "
+                     "where event_type='hardware_pv_test_result' order by id")]
+            self.assertEqual([r["variant"] for r in results],["measured_variable_adaptive_750","measured_variable_adaptive_1000"])
+            self.assertTrue(all(not r["eligible_for_live_control"] and not r["eligible_for_live_curve"] for r in results))
+            self.assertEqual(results[0]["model"],results[1]["model"])
+
     async def test_hardware_test_separate_authorization_owned_and_logged(self):
         io=self.enable_hardware_test()
         c=self.manager.live

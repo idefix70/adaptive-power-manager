@@ -605,6 +605,12 @@
       },
       "hardware_response_start": {
         "name": "Cross-check PV response model with measured runs"
+      },
+      "hardware_pv_test_adaptive_750_arm": {
+        "name": "Arm adaptive 750 W PV hardware test for 60 s (grid import, no start)"
+      },
+      "hardware_pv_test_adaptive_1000_arm": {
+        "name": "Arm adaptive 1000 W PV hardware test for 60 s (grid import, no start)"
       }
     }
   },

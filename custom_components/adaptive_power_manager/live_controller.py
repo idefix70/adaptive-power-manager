@@ -18,6 +18,7 @@ from .hardware_pv_test import (HardwarePVTest,prepare_test,START_EVENT as TEST_S
                               PHASE_EVENT as TEST_PHASE_EVENT,RESULT_EVENT as TEST_RESULT_EVENT)
 from .grid_source import read_grid
 from .hardware_pv_model import load_evidence,phase_metrics,summarize
+from .hardware_pv_adaptive import load_adaptive_evidence,variant_name,adaptive_phase_metrics,adaptive_summary,compare_adaptive_pair
 
 
 _LOGGER=logging.getLogger(__name__)
@@ -184,7 +185,7 @@ class LiveController:
     def _hardware_test(self,plan,evidence=None):
         def settings_ok():
             try:
-                return prepare_test(self.m,self.profile,plan.profile_name)==plan
+                return prepare_test(self.m,self.profile,plan.profile_name,plan.strategy_name)==plan
             except Exception:
                 return False
         def grid(wall):
@@ -224,7 +225,7 @@ class LiveController:
         self.publish()
         return True
 
-    async def test_arm_measured(self,profile_name="reference_steps"):
+    async def test_arm_measured(self,profile_name="reference_steps",strategy_name="default"):
         """Explicit alternative authorization; model is loaded off-loop only
         while no heater is owned. No silent nominal fallback or writes."""
         if not self._test_available():
@@ -232,20 +233,22 @@ class LiveController:
         self.armed_until=0;self.armed_mode=None;self.test_plan=None;self.test_evidence=None
         self.test_preparing=True;self.stop_requested=False
         try:
-            plan=prepare_test(self.m,self.profile,profile_name)
-            evidence=await self.m._db(load_evidence,self.m.db,plan,self.profile,self.m.limit,self.m.margin)
+            plan=prepare_test(self.m,self.profile,profile_name,strategy_name)
+            loader=load_evidence if strategy_name=="default" else load_adaptive_evidence
+            evidence=await self.m._db(loader,self.m.db,plan,self.profile,self.m.limit,self.m.margin)
             if (self.stop_requested or not self._test_available(allow_preparing=True) or
-                    prepare_test(self.m,self.profile,plan.profile_name)!=plan):
+                    prepare_test(self.m,self.profile,plan.profile_name,plan.strategy_name)!=plan):
                 raise LiveFault("test_preparation_cancelled_or_changed")
             self._hardware_test(plan,evidence).preflight()
             self.test_plan=plan;self.test_evidence=evidence
             self.armed_mode="hardware_test";self.armed_until=time.monotonic()+ARM_SECONDS
             self.test_status="ready";self.test_shutdown="idle";self.test_error=""
-            self.test_details={"plan":plan.metadata(),"variant":"measured_feedback" if plan.profile_name=="reference_steps" else "measured_variable", "model":evidence.metadata()}
+            self.test_details={"plan":plan.metadata(),"variant":variant_name(plan,evidence), "model":evidence.metadata()}
             return True
         except Exception as exc:
             self.test_status="failed";self.test_error=str(exc)[:180]
-            self.test_details={"variant":"measured_feedback" if profile_name=="reference_steps" else "measured_variable","fault_details":getattr(exc,"diagnostic",{})}
+            self.test_details={"variant":("measured_variable_"+strategy_name if strategy_name!="default" else
+                              "measured_feedback" if profile_name=="reference_steps" else "measured_variable"),"fault_details":getattr(exc,"diagnostic",{})}
             return False
         finally:
             self.test_preparing=False
@@ -262,7 +265,7 @@ class LiveController:
         self.test_plan=None
         self.test_evidence=None
         try:
-            if prepare_test(self.m,self.profile,plan.profile_name)!=plan:
+            if prepare_test(self.m,self.profile,plan.profile_name,plan.strategy_name)!=plan:
                 raise LiveFault("test_settings_changed")
         except Exception as exc:
             self.test_error=str(exc)[:180]
@@ -274,7 +277,7 @@ class LiveController:
         self.test_status="running"
         self.test_shutdown="in_progress"
         self.test_error=""
-        self.test_details={"plan":plan.metadata(),"variant":("measured_variable" if plan.profile_name=="variable_steps" else "measured_feedback") if evidence else "reference_nominal",
+        self.test_details={"plan":plan.metadata(),"variant":variant_name(plan,evidence),
             "model":evidence.metadata() if evidence else None}
         self.task=self.m.hass.async_create_task(self._run_hardware_test(plan,evidence),name=f"{DOMAIN} supervised PV hardware test")
         self.publish()
@@ -309,7 +312,7 @@ class LiveController:
         off_confirmed=False
         metrics=[]
         comparison=None
-        variant=("measured_variable" if plan.profile_name=="variable_steps" else "measured_feedback") if evidence else "reference_nominal"
+        variant=variant_name(plan,evidence)
         try:
             experiment=self._hardware_test(plan,evidence)
             experiment.preflight()
@@ -338,7 +341,11 @@ class LiveController:
                     "eligible_for_live_curve":False,"eligible_for_live_control":False,
                     "completed_phases":list(experiment.completed),"energy":experiment.io.energy(),
                     "raw":experiment.io.rows,"commands":experiment.io.commands,"transitions":experiment.transitions}
-                batch["profile_metrics"]=phase_metrics(batch,plan)
+                if plan.strategy_name!="default":
+                    batch["strategy_name"]=plan.strategy_name
+                    batch["profile_metrics"]=adaptive_phase_metrics(batch,plan)
+                else:
+                    batch["profile_metrics"]=phase_metrics(batch,plan)
                 metrics.append(batch["profile_metrics"])
                 await self.m._db(self.m.db.observer_event,time.time(),TEST_PHASE_EVENT,batch)
                 experiment.io.rows=[]
@@ -372,7 +379,7 @@ class LiveController:
                     reason=(reason+"; " if reason else "")+"test_recording_failed"
                 if started:
                     try:
-                        result=summarize(metrics)
+                        result=adaptive_summary(metrics) if plan.strategy_name!="default" else summarize(metrics)
                         result["profile_name"]=plan.profile_name
                         # Separate rapid-change profile is never compared as
                         # if it were the same synthetic energy opportunity.
@@ -389,6 +396,19 @@ class LiveController:
                                 capture_delta_previous_measured_pp=round(result["capture_pct"]-prior["capture_pct"],3),
                                 fictional_import_delta_previous_measured_wh=round(result["fictional_import_wh"]-prior["fictional_import_wh"],5))
                         if plan.profile_name=="variable_steps":comparison["reason"]="different_profile_not_directly_comparable"
+                        if plan.strategy_name!="default":
+                            comparison["adaptive_pair"]={"status":"current_incomplete"}
+                            if complete:
+                                # All three phases are already confirmed off.
+                                # A reporting error must never cause a new
+                                # command or silently turn into a match.
+                                try:
+                                    comparison["adaptive_pair"]=await self.m._db(compare_adaptive_pair,
+                                        self.m.db,plan,self.profile,self.m.limit,self.m.margin,evidence,
+                                        run_id,result,experiment.io.energy())
+                                except Exception:
+                                    comparison["adaptive_pair"]={"status":"comparison_unavailable"}
+                                    _LOGGER.exception("Cannot compare completed adaptive test pair")
                         await self.m._db(self.m.db.observer_event,time.time(),TEST_RESULT_EVENT,
                             {"run_id":run_id,"mode":"supervised_hardware_test","status":status,"reason":reason,
                              "plan":plan.metadata(),"variant":variant,"model":evidence.metadata() if evidence else None,

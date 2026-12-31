@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.23 – Explicit supervised adaptive hardware comparison
+- Separate expiring manual 750 W and 1000 W experiment arms on identical variable profile; existing start/abort/ownership/limits/shutdown only, no automatic second run. Experimental rise limits and 90/95% observed headroom, unchanged original pacing minimum and additional real WP-response readiness check. Every increase remains within shared observed support and current fictional surplus after reserve.
+- Freeze compatible v0.3.20 guard model and v0.3.22 training-only response fit (variable run held out). Reject incompatible settings or missing evidence; no training on new test runs and no live curve publication.
+- Match only completed, confirmed-off A/B peer test with identical frozen model/profile/settings; compare measured heat, fictional import, command counts and recorded environment per phase. Existing diagnostic and production status unchanged; no automatic strategy selection or DB schema change.
+
 ## 0.3.22 – Held-out empirical WP-report response validation
 - Reuse complete compatible v0.3.18–0.3.20 archives; exclude a whole test run from each fit. Derive stable monotone training-only WP knots and interval-censored rise/zero timing from distinct actual WP reports. Model nonzero reductions with an explicitly unvalidated zero-response proxy where evidence is insufficient. Report-clock estimate, not physical switching latency.
 - Compare archived actual command sequences against the two response hypotheses on shared in-support report intervals, with coverage, MAE/RMSE, transient error, bias and signed energy error. No interpolation outside observed positive support. Compare four strategies on held-out profile clocks across nine empirical timing/power sensitivities and one report-only outage, with modeled WP separate from command confirmation and no automatic adoption.

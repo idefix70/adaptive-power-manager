@@ -605,6 +605,12 @@
       },
       "hardware_response_start": {
         "name": "PV-Reaktionsmodell mit Messfahrten gegenprüfen"
+      },
+      "hardware_pv_test_adaptive_750_arm": {
+        "name": "PV-Hardwaretest adaptiv 750 W 60 s freigeben (Netzbezug, noch kein Start)"
+      },
+      "hardware_pv_test_adaptive_1000_arm": {
+        "name": "PV-Hardwaretest adaptiv 1000 W 60 s freigeben (Netzbezug, noch kein Start)"
       }
     }
   },

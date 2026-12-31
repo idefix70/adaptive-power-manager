@@ -8,6 +8,7 @@ reused. No publication of test data as a real calibration curve.
 from collections import deque
 from dataclasses import dataclass
 import math
+from statistics import median
 
 from .calibration import Target
 from .cascade import ShadowConfig, MAX_GRID_AGE_S, reserve_w, usable_surplus
@@ -37,6 +38,8 @@ PHASE_SECONDS=sum(x[0] for x in STEPS)
 VARIABLE_STEPS=((10,0.),(15,.20),(12,.50),(10,.25),(14,.65),(10,.30),
                 (12,.55),(10,0.),(15,.40),(12,.65),(10,.25),(10,.45),(20,0.))
 TEST_PROFILES={"reference_steps":STEPS,"variable_steps":VARIABLE_STEPS}
+# Fixed, explicitly armed comparison policies, never a production setting.
+ADAPTIVE_TEST_POLICIES={"adaptive_750":(750.,.90),"adaptive_1000":(1000.,.95)}
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,7 @@ class TestPlan:
     max_seconds: float
     cleanup_seconds: float
     profile_name: str="reference_steps"
+    strategy_name: str="default"
 
     @property
     def steps(self):
@@ -59,9 +63,11 @@ class TestPlan:
         return sum(x[0] for x in self.steps)
 
     @classmethod
-    def from_settings(cls,config,reserve,tariffs,profile,profile_name="reference_steps"):
+    def from_settings(cls,config,reserve,tariffs,profile,profile_name="reference_steps",strategy_name="default"):
         if profile_name not in TEST_PROFILES:
             raise LiveFault("test_profile_invalid")
+        if strategy_name!="default" and (strategy_name not in ADAPTIVE_TEST_POLICIES or profile_name!="variable_steps"):
+            raise LiveFault("test_strategy_invalid")
         if not math.isfinite(reserve) or not 0<=reserve<=100000:
             raise LiveFault("test_reserve_invalid")
         caps=tuple(min(config.caps[p-1],profile.limits[p].max_power_w) for p in PHASES)
@@ -76,10 +82,10 @@ class TestPlan:
             raise LiveFault("test_profile_duration_too_short")
         if not math.isfinite(power) or power<=0 or power*(max_seconds+cleanup)/3600>=ENERGY_LIMIT_WH:
             raise LiveFault("test_energy_envelope_too_large")
-        return cls(config,reserve,tariffs,caps,power,max_seconds,cleanup,profile_name)
+        return cls(config,reserve,tariffs,caps,power,max_seconds,cleanup,profile_name,strategy_name)
 
     def metadata(self):
-        return {"energy_ceiling_wh":ENERGY_LIMIT_WH,"planned_power_envelope_w":self.envelope_w,
+        meta={"energy_ceiling_wh":ENERGY_LIMIT_WH,"planned_power_envelope_w":self.envelope_w,
                 "planned_upper_wh":round(self.envelope_w*(self.max_seconds+self.cleanup_seconds)/3600,3),
                 "max_test_seconds":self.max_seconds,"cleanup_allowance_seconds":self.cleanup_seconds,
                 "profile_name":self.profile_name,"synthetic_phase_seconds":self.phase_seconds,"synthetic_steps":list(self.steps),
@@ -87,6 +93,11 @@ class TestPlan:
                 "tariffs_eur_kwh":{"import":self.tariffs.import_eur_kwh,"export":self.tariffs.export_eur_kwh},
                 "concurrent_phases":1,"energy_is_estimate":True,
                 "physical_energy_cap_not_guaranteed":True}
+        if self.strategy_name!="default":
+            rise,headroom=ADAPTIVE_TEST_POLICIES[self.strategy_name]
+            meta["strategy"]={"name":self.strategy_name,"rise_limit_w":rise,"observed_headroom_fraction":headroom,
+                              "existing_reaction_wait_is_minimum":True,"wp_response_gate":True}
+        return meta
 
     def gross(self,p,elapsed):
         for seconds,fraction in self.steps:
@@ -96,7 +107,7 @@ class TestPlan:
         return 0.
 
 
-def prepare_test(manager,profile,profile_name="reference_steps"):
+def prepare_test(manager,profile,profile_name="reference_steps",strategy_name="default"):
     """Snapshot only valid, existing local options; never change settings."""
     try:
         options=dict(getattr(manager.entry,"options",{}))
@@ -111,7 +122,7 @@ def prepare_test(manager,profile,profile_name="reference_steps"):
     reserve=reserve_w(helper.state if helper else None,helper.attributes.get("unit_of_measurement") if helper else None)
     if reserve is None:
         raise LiveFault("test_reserve_invalid")
-    return TestPlan.from_settings(config,reserve,tariffs,profile,profile_name)
+    return TestPlan.from_settings(config,reserve,tariffs,profile,profile_name,strategy_name)
 
 
 class RecordingIO:
@@ -206,6 +217,12 @@ class HardwarePVTest:
         self.runner=runner
         self.plan=plan
         self.evidence=evidence
+        self.adaptive=evidence if plan.strategy_name!="default" else None
+        if plan.strategy_name!="default" and (plan.strategy_name not in ADAPTIVE_TEST_POLICIES
+                or plan.profile_name!="variable_steps" or not getattr(evidence,"adaptive_test_only",False)):
+            raise LiveFault("test_adaptive_evidence_required")
+        self.last_direction="up"
+        self.confirmation_lags=deque(maxlen=4)
         self.model=None
         self.model_ack=None
         self.io=RecordingIO(runner.io,grid_reader,plan)
@@ -288,6 +305,8 @@ class HardwarePVTest:
             self.runner._guard(r,self._target(new),confirmed=True)
             self.transitions.append({"phase":self.phase,"old_pct":prev,"new_pct":new,"ack_wall":ack,
                                      "feedback_confirmed_wall":wall})
+            if self.adaptive:
+                self.confirmation_lags.append(wall-ack)
             self.pending=None
         elif self.io.mono()>=deadline:
             raise LiveFault("feedback_timeout",f"L{self.phase}")
@@ -305,6 +324,8 @@ class HardwarePVTest:
         self.level=0.
         self.pending=None
         self.model_ack=None
+        self.confirmation_lags.clear()
+        self.last_direction="up"
         if self.policy:
             self.policy.reset()
         self.trend=Trend()
@@ -339,7 +360,11 @@ class HardwarePVTest:
             return self.model.upper(level,voltage)
         return sum(nominal_watts(self.plan.caps,self._levels(level)))
 
-    def _model_budget(self,raw,measured,voltage,wall,fresh):
+    def _supported_level(self,budget,voltage):
+        level=self.model.level(budget,voltage)
+        return self.adaptive.clamp(self.phase,level) if self.adaptive else level
+
+    def _model_budget(self,raw,measured,voltage,wall,fresh,wp_stamp=None):
         """Use measured knots and actual WP, never spend unobserved power.
 
         Only positive model bias is carried forward; lower-than-model WP
@@ -350,13 +375,22 @@ class HardwarePVTest:
         bias=max(0.,measured-current) if self.level else 0.
         budget=max(0.,raw-bias)
         if measured>raw:
-            return min(self.level,self.model.level(budget,voltage))
-        if not fresh or (self.model_ack is not None and wall-self.model_ack<self.model.reaction_s):
-            return min(self.level,self.model.level(budget,voltage))
+            return min(self.level,self._supported_level(budget,voltage))
+        wait=self.model.reaction_s
+        # First real A/B comparison preserves the old pacing minimum; slow
+        # measured confirmations can lengthen it, never shorten it. The
+        # independent electrical/thermal, feedback and stale limits are unchanged.
+        if self.adaptive and self.confirmation_lags:
+            wait=max(wait,median(self.confirmation_lags))
+        if (not fresh or (self.model_ack is not None and wall-self.model_ack<wait)
+                or self.adaptive and not self.adaptive.wp_ready(self.phase,self.level,voltage,measured,
+                                                                wp_stamp,self.model_ack,self.last_direction)):
+            return min(self.level,self._supported_level(budget,voltage))
         # Cap a rise in predicted watts and by observed reserve headroom.
         # Do not consume the 50 W (or other configured) reserve itself.
-        budget=min(budget,current+500.,current+.8*max(0.,raw-measured))
-        return self.model.level(budget,voltage)
+        rise,headroom=ADAPTIVE_TEST_POLICIES.get(self.plan.strategy_name,(500.,.8))
+        budget=min(budget,current+rise,current+headroom*max(0.,raw-measured))
+        return self._supported_level(budget,voltage)
 
     async def _command(self,new,observed):
         self._clock()
@@ -367,12 +401,14 @@ class HardwarePVTest:
             return
         if self.pending is not None:
             raise LiveFault("test_command_overlap")
+        if self.adaptive and new!=self.adaptive.clamp(self.phase,new):
+            raise LiveFault("test_adaptive_target_outside_support")
         old=self.level
         issue=self.io.mono()
         self.io.context["requested_pct"]=new
         # Recheck real conditions immediately before any nonzero request.
         wall,r=self.io.read()
-        grid_stamp,complete,_,_=self._grid(wall)
+        grid_stamp,complete,_,age_limit=self._grid(wall)
         self.runner._guard(r,self._target(old),confirmed=True)
         self._clock()
         v=self.runner._phase(r,self.phase)
@@ -395,12 +431,25 @@ class HardwarePVTest:
             # The decision was made on an earlier full vector. Defer a
             # rise if fresh evidence changed before the service request.
             return
+        if self.adaptive and new>old:
+            # Recheck the extra WP-response gate and rise/headroom cap
+            # immediately before a larger request. Never delay a reduction
+            # or zero for this additional readiness test.
+            stamps=(*self.runner._stamps(r,self.phase),grid_stamp)
+            fresh=(complete and min(stamps)>self.not_before_wall and 0<=wall-min(stamps)<age_limit
+                   and self.last_vector_stamps is not None
+                   and all(a>=b for a,b in zip(stamps,self.last_vector_stamps)))
+            if (new!=self.adaptive.clamp(self.phase,new)
+                    or new>self._model_budget(min(raw,self.plan.caps[self.phase-1]),measured,v["vp"],
+                                               wall,fresh,r[f"wp{self.phase}"].reported)+1e-8):
+                return
         try:
             await self.io.command(self.phase,new)
         except Exception as exc:
             raise LiveFault("command_failed",type(exc).__name__) from exc
         ack=self.io.wall()
         if self.model:
+            self.last_direction="up" if new>old else "down"
             self.model_ack=ack
             # Both grid and heater report streams must advance beyond the
             # service acknowledgement before the next increase is possible.
@@ -426,6 +475,8 @@ class HardwarePVTest:
         self.io.phase=p
         self.model=self.evidence.phases[p-1] if self.evidence else None
         self.model_ack=None
+        self.confirmation_lags.clear()
+        self.last_direction="up"
         self.policy=FeedbackPolicy("capture_fast")
         self.trend=Trend()
         self.grid_progress.reset()
@@ -484,7 +535,8 @@ class HardwarePVTest:
                     # pre-existing freshness limit, not the learned wait.
                     if self.model_ack is None or wall-self.model_ack>=age_limit:
                         raise LiveFault("test_feedback_vector_stale")
-                desired=self._model_budget(min(decision_raw,self.plan.caps[p-1]),measured,v["vp"],wall,up)
+                desired=self._model_budget(min(decision_raw,self.plan.caps[p-1]),measured,v["vp"],wall,up,
+                                           r[f"wp{p}"].reported)
                 if desired!=self.level:
                     await self._command(desired,wp)
             elif self.pending is None:
