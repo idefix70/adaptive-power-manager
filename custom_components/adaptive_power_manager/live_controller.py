@@ -184,7 +184,7 @@ class LiveController:
     def _hardware_test(self,plan,evidence=None):
         def settings_ok():
             try:
-                return prepare_test(self.m,self.profile)==plan
+                return prepare_test(self.m,self.profile,plan.profile_name)==plan
             except Exception:
                 return False
         def grid(wall):
@@ -224,7 +224,7 @@ class LiveController:
         self.publish()
         return True
 
-    async def test_arm_measured(self):
+    async def test_arm_measured(self,profile_name="reference_steps"):
         """Explicit alternative authorization; model is loaded off-loop only
         while no heater is owned. No silent nominal fallback or writes."""
         if not self._test_available():
@@ -232,20 +232,20 @@ class LiveController:
         self.armed_until=0;self.armed_mode=None;self.test_plan=None;self.test_evidence=None
         self.test_preparing=True;self.stop_requested=False
         try:
-            plan=prepare_test(self.m,self.profile)
+            plan=prepare_test(self.m,self.profile,profile_name)
             evidence=await self.m._db(load_evidence,self.m.db,plan,self.profile,self.m.limit,self.m.margin)
             if (self.stop_requested or not self._test_available(allow_preparing=True) or
-                    prepare_test(self.m,self.profile)!=plan):
+                    prepare_test(self.m,self.profile,plan.profile_name)!=plan):
                 raise LiveFault("test_preparation_cancelled_or_changed")
             self._hardware_test(plan,evidence).preflight()
             self.test_plan=plan;self.test_evidence=evidence
             self.armed_mode="hardware_test";self.armed_until=time.monotonic()+ARM_SECONDS
             self.test_status="ready";self.test_shutdown="idle";self.test_error=""
-            self.test_details={"plan":plan.metadata(),"variant":"measured_feedback", "model":evidence.metadata()}
+            self.test_details={"plan":plan.metadata(),"variant":"measured_feedback" if plan.profile_name=="reference_steps" else "measured_variable", "model":evidence.metadata()}
             return True
         except Exception as exc:
             self.test_status="failed";self.test_error=str(exc)[:180]
-            self.test_details={"variant":"measured_feedback","fault_details":getattr(exc,"diagnostic",{})}
+            self.test_details={"variant":"measured_feedback" if profile_name=="reference_steps" else "measured_variable","fault_details":getattr(exc,"diagnostic",{})}
             return False
         finally:
             self.test_preparing=False
@@ -262,7 +262,7 @@ class LiveController:
         self.test_plan=None
         self.test_evidence=None
         try:
-            if prepare_test(self.m,self.profile)!=plan:
+            if prepare_test(self.m,self.profile,plan.profile_name)!=plan:
                 raise LiveFault("test_settings_changed")
         except Exception as exc:
             self.test_error=str(exc)[:180]
@@ -274,7 +274,7 @@ class LiveController:
         self.test_status="running"
         self.test_shutdown="in_progress"
         self.test_error=""
-        self.test_details={"plan":plan.metadata(),"variant":"measured_feedback" if evidence else "reference_nominal",
+        self.test_details={"plan":plan.metadata(),"variant":("measured_variable" if plan.profile_name=="variable_steps" else "measured_feedback") if evidence else "reference_nominal",
             "model":evidence.metadata() if evidence else None}
         self.task=self.m.hass.async_create_task(self._run_hardware_test(plan,evidence),name=f"{DOMAIN} supervised PV hardware test")
         self.publish()
@@ -283,6 +283,18 @@ class LiveController:
     def test_abort(self):
         if self.test_preparing or (self.operation=="hardware_test" and self.busy) or self.armed_mode=="hardware_test":
             self.abort()
+
+    @staticmethod
+    def _compact_test_comparison(comparison):
+        # Full per-step evidence is kept in observer.db; avoid huge Recorder
+        # state attributes when comparing three complete profiles.
+        if comparison is None:return None
+        compact=dict(comparison)
+        for k in ("current","reference","previous_measured"):
+            row=compact.get(k)
+            if row:
+                compact[k]=dict(row,phases=[{a:b for a,b in p.items() if a!="steps"} for p in row.get("phases",[])])
+        return compact
 
     async def _run_hardware_test(self,plan,evidence=None):
         run_id=str(uuid.uuid4())
@@ -297,7 +309,7 @@ class LiveController:
         off_confirmed=False
         metrics=[]
         comparison=None
-        variant="measured_feedback" if evidence else "reference_nominal"
+        variant=("measured_variable" if plan.profile_name=="variable_steps" else "measured_feedback") if evidence else "reference_nominal"
         try:
             experiment=self._hardware_test(plan,evidence)
             experiment.preflight()
@@ -322,7 +334,7 @@ class LiveController:
                 # zero. No database waits are introduced while a heater is
                 # authorized nonzero. An error prevents the next phase.
                 batch={"run_id":run_id,"phase":phase,"mode":"supervised_hardware_test","variant":variant,
-                    "phase_start_mono":experiment.phase_start,
+                    "phase_start_mono":experiment.phase_start,"profile_name":plan.profile_name,
                     "eligible_for_live_curve":False,"eligible_for_live_control":False,
                     "completed_phases":list(experiment.completed),"energy":experiment.io.energy(),
                     "raw":experiment.io.rows,"commands":experiment.io.commands,"transitions":experiment.transitions}
@@ -361,11 +373,22 @@ class LiveController:
                 if started:
                     try:
                         result=summarize(metrics)
-                        baseline=evidence.baseline if evidence else None
-                        comparison={"current":result,"reference":baseline,"matched":False}
-                        if status=="completed" and off_confirmed and result["complete"] and baseline and baseline["complete"]:
+                        result["profile_name"]=plan.profile_name
+                        # Separate rapid-change profile is never compared as
+                        # if it were the same synthetic energy opportunity.
+                        baseline=evidence.baseline if evidence and plan.profile_name=="reference_steps" else None
+                        prior=evidence.previous_measured if evidence and plan.profile_name=="reference_steps" else None
+                        comparison={"current":result,"reference":baseline,"matched":False,
+                                    "previous_measured":prior,"matched_previous_measured":False}
+                        complete=status=="completed" and off_confirmed and result["complete"]
+                        if complete and baseline and baseline["complete"] and baseline.get("profile_name","reference_steps")==plan.profile_name:
                             comparison.update(matched=True,capture_delta_percentage_points=round(result["capture_pct"]-baseline["capture_pct"],3),
                                 fictional_import_delta_wh=round(result["fictional_import_wh"]-baseline["fictional_import_wh"],5))
+                        if complete and prior and prior["complete"] and prior.get("profile_name","reference_steps")==plan.profile_name:
+                            comparison.update(matched_previous_measured=True,
+                                capture_delta_previous_measured_pp=round(result["capture_pct"]-prior["capture_pct"],3),
+                                fictional_import_delta_previous_measured_wh=round(result["fictional_import_wh"]-prior["fictional_import_wh"],5))
+                        if plan.profile_name=="variable_steps":comparison["reason"]="different_profile_not_directly_comparable"
                         await self.m._db(self.m.db.observer_event,time.time(),TEST_RESULT_EVENT,
                             {"run_id":run_id,"mode":"supervised_hardware_test","status":status,"reason":reason,
                              "plan":plan.metadata(),"variant":variant,"model":evidence.metadata() if evidence else None,
@@ -400,7 +423,7 @@ class LiveController:
             if experiment is not None:
                 self.test_details.update(experiment.io.energy(),completed_phases=list(experiment.completed),
                     shutdown=dict(experiment.runner.shutdown_result),fault_details=fault,
-                    requested_pct=0. if off_confirmed else None,phase=None,comparison=comparison)
+                    requested_pct=0. if off_confirmed else None,phase=None,comparison=self._compact_test_comparison(comparison))
             self.publish()
         if cancelled:
             raise asyncio.CancelledError

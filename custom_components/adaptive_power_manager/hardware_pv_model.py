@@ -3,7 +3,7 @@
 Neither experimental knots nor the comparison are published as calibration
 curves or used by the normal PV shadow/production controller.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from statistics import median
 import json
 import math
@@ -71,6 +71,9 @@ class ModelEvidence:
     run_id: str
     phases: tuple
     baseline: dict | None
+    previous_measured: dict | None=None
+    source_run_ids: tuple=()
+    merge_reason: str | None=None
 
     def metadata(self):
         return {"source":self.source,"run_id":self.run_id,"test_only":True,
@@ -78,7 +81,9 @@ class ModelEvidence:
                 "phases":{str(p):{"knots_230v":self.phases[p-1].knots,
                     "max_setpoint_pct":self.phases[p-1].max_level,
                     "reaction_wait_s":self.phases[p-1].reaction_s} for p in PHASES},
-                "baseline_run_id":self.baseline.get("run_id") if self.baseline else None}
+                "baseline_run_id":self.baseline.get("run_id") if self.baseline else None,
+                "previous_measured_run_id":self.previous_measured.get("run_id") if self.previous_measured else None,
+                "source_run_ids":self.source_run_ids or (self.run_id,),"merge_reason":self.merge_reason}
 
 
 def valid_energy(d):
@@ -86,8 +91,14 @@ def valid_energy(d):
     return e.get("dropped_records")==0 and e.get("unknown_seconds")==0
 
 
-def _previous(db,plan,profile,temp_limit,margin):
-    """Matching completed test from this mapping-scoped local database only."""
+def _matching_runs(db,plan,profile,temp_limit,margin):
+    """Only complete, confirmed, matched reference/first-generation tests.
+
+    This is the mapping-scoped local DB. Exclude newer merged models and
+    variable profiles so evidence cannot recursively shrink its own range.
+    """
+    runs=[]
+    standard=replace(plan,profile_name="reference_steps")
     with db.connect(db.observer) as con:
         rows=con.execute("SELECT id,details_json FROM observer_runs WHERE event_type='hardware_pv_test_result' ORDER BY id DESC LIMIT 20").fetchall()
         for rid,raw in rows:
@@ -97,21 +108,39 @@ def _previous(db,plan,profile,temp_limit,margin):
                     d.get("shutdown",{}).get("status")!="confirmed" or not valid_energy(d) or
                     d.get("mode")!="supervised_hardware_test" or d.get("eligible_for_live_control") is not False or
                     d.get("eligible_for_live_curve") is not False):continue
-                # Only the previous reference implementation; never retrain
-                # on a measured model that may have narrowed its own range.
-                match=con.execute("SELECT details_json FROM observer_runs WHERE event_type='hardware_pv_test_started' AND id<? AND json_extract(details_json,'$.run_id')=? ORDER BY id DESC LIMIT 1",(rid,run)).fetchone()
+                match=con.execute("SELECT id,details_json FROM observer_runs WHERE event_type='hardware_pv_test_started' AND id<? AND json_extract(details_json,'$.run_id')=? ORDER BY id DESC LIMIT 1",(rid,run)).fetchone()
                 if not match:continue
-                start=json.loads(match[0]);old=start["plan"];now=plan.metadata()
-                if (start.get("version")!="0.3.18" and start.get("variant")!="reference_nominal") or start.get("mode")!="supervised_hardware_test" or start.get("eligible_for_live_curve") is not False or start.get("eligible_for_live_control") is not False:continue
+                sid,raw_start=match;start=json.loads(raw_start);old=start["plan"];now=standard.metadata()
+                if start.get("mode")!="supervised_hardware_test" or start.get("eligible_for_live_curve") is not False or start.get("eligible_for_live_control") is not False:continue
+                variant=start.get("variant","reference_nominal" if start.get("version")=="0.3.18" else None)
+                model=start.get("model")
+                if d.get("variant",variant)!=variant or d.get("plan")!=old:continue
+                if variant=="measured_feedback":
+                    # No recursive self-training. The existing v0.3.19
+                    # result must explicitly cite the reference run, with
+                    # the same frozen model in start and successful result.
+                    if (not isinstance(model,dict) or model.get("source")!="completed_reference_test_only" or
+                            not model.get("run_id") or model.get("test_only") is not True or model!=d.get("model")):continue
+                elif variant!="reference_nominal":continue
                 if start.get("profile")!=profile.metadata() or start.get("temperature_limit_c")!=temp_limit or start.get("temperature_margin_c")!=margin:continue
+                if old.get("profile_name","reference_steps")!="reference_steps":continue
                 if any(old.get(k)!=json.loads(json.dumps(now[k])) for k in ("synthetic_steps","virtual_caps_w","reserve_w","concurrent_phases")):continue
-                batches=[json.loads(r[0]) for r in con.execute("SELECT details_json FROM observer_runs WHERE event_type='hardware_pv_test_phase' AND id<? AND json_extract(details_json,'$.run_id')=? ORDER BY id",(rid,run))]
+                batches=[json.loads(r[0]) for r in con.execute("SELECT details_json FROM observer_runs WHERE event_type='hardware_pv_test_phase' AND id>? AND id<? AND json_extract(details_json,'$.run_id')=? ORDER BY id",(sid,rid,run))]
                 if ([x.get("phase") for x in batches]!=list(PHASES) or not all(
-                    valid_energy(x) and x.get("mode")=="supervised_hardware_test" and
+                    valid_energy(x) and x.get("mode")=="supervised_hardware_test" and x.get("variant",variant)==variant and
                     x.get("eligible_for_live_curve") is False and x.get("eligible_for_live_control") is False
                     and x.get("completed_phases")==list(range(1,x["phase"]+1)) for x in batches)):continue
-                return run,batches
-            except (ValueError,TypeError,KeyError,IndexError):continue
+                summary=dict(summarize([phase_metrics(b,standard) for b in batches]),run_id=run,
+                             profile_name="reference_steps",variant=variant)
+                if not summary["complete"]:continue
+                runs.append((run,variant,model,batches,summary))
+            except (ValueError,TypeError,KeyError,IndexError,StopIteration):continue
+    return runs
+
+
+def _previous(db,plan,profile,temp_limit,margin):
+    for run,variant,model,batches,summary in _matching_runs(db,plan,profile,temp_limit,margin):
+        if variant=="reference_nominal":return run,batches
     return None,[]
 
 
@@ -168,8 +197,10 @@ def phase_metrics(batch,plan):
     approximate=base is None
     if approximate:base=next(x["mono"] for x in raw if x.get("stage")=="profile")
     base=number(base);pos=base;covered=0.;available=0.;useful=0.;heat=0.;extra=0.;over=0.;peak=0.;import_s=0.
-    for seconds,fraction in plan.metadata()["synthetic_steps"]:
+    step_rows=[];previous_cap=0.
+    for index,(seconds,fraction) in enumerate(plan.metadata()["synthetic_steps"]):
         cap=plan.caps[p-1]*fraction;gross=cap+plan.reserve if fraction else 0.
+        before=(covered,available,useful,heat,over,extra,import_s);step_peak=0.
         for a,b in zip(raw,raw[1:]):
             dt=number(b["mono"])-number(a["mono"])
             if not 0<dt<=2.5 or a.get("actual_heater_power_w") is None or b.get("actual_heater_power_w") is None:continue
@@ -178,31 +209,62 @@ def phase_metrics(batch,plan):
             wp=max(0.,number(a["actual_heater_power_w"]));covered+=overlap;available+=cap*overlap/3600
             useful+=min(cap,wp)*overlap/3600;heat+=wp*overlap/3600
             over+=max(0.,wp-cap)*overlap/3600;extra+=max(0.,wp-gross)*overlap/3600
-            peak=max(peak,wp-gross);import_s+=overlap if wp>gross else 0.
-        pos+=seconds
+            peak=max(peak,wp-gross);step_peak=max(step_peak,wp-gross);import_s+=overlap if wp>gross else 0.
+        delta=[a-b for a,b in zip((covered,available,useful,heat,over,extra,import_s),before)]
+        step_rows.append({"index":index,"start_s":round(pos-base,3),"expected_s":seconds,"usable_w":round(cap,3),
+            "direction":"up" if cap>previous_cap else "down" if cap<previous_cap else "flat",
+            **{k:round(v,5) for k,v in zip(("covered_s","usable_wh","useful_heat_wh","heater_wh","reserve_breach_wh","fictional_import_wh","fictional_import_s"),delta)},
+            "capture_pct":round(100*delta[2]/delta[1],3) if delta[1]>0 else None,
+            "fictional_import_peak_w":round(step_peak,2)})
+        previous_cap=cap;pos+=seconds
     lags=[number(x["feedback_confirmed_wall"])-number(x["ack_wall"]) for x in batch["transitions"]]
     return {"phase":p,"covered_s":round(covered,4),"expected_s":pos-base,"start_approximated":approximate,
             "usable_wh":round(available,5),"useful_heat_wh":round(useful,5),"heater_wh":round(heat,5),
             "reserve_breach_wh":round(over,5),"fictional_import_wh":round(extra,5),"fictional_import_s":round(import_s,3),
-            "fictional_import_peak_w":round(peak,2),"confirmed_count":len(lags),"max_feedback_s":round(max(lags),3) if lags else None}
+            "fictional_import_peak_w":round(peak,2),"confirmed_count":len(lags),"max_feedback_s":round(max(lags),3) if lags else None,
+            "steps":step_rows}
 
 
 def summarize(metrics):
     complete=([m["phase"] for m in metrics]==list(PHASES) and
               all(m["covered_s"]>=m["expected_s"]-.1 for m in metrics))
     out={k:round(sum(m[k] for m in metrics),5) for k in ("covered_s","expected_s","usable_wh","useful_heat_wh","heater_wh","reserve_breach_wh","fictional_import_wh","fictional_import_s","confirmed_count")}
+    steps=[s for m in metrics for s in m.get("steps",[])]
+    out["step_directions"]={direction:{"fictional_import_wh":round(sum(s["fictional_import_wh"] for s in steps if s["direction"]==direction),5),
+        "fictional_import_s":round(sum(s["fictional_import_s"] for s in steps if s["direction"]==direction),5),
+        "step_count":sum(s["direction"]==direction for s in steps)} for direction in ("up","down","flat")}
     out.update(complete=complete,phases=metrics,fictional_import_peak_w=max((m["fictional_import_peak_w"] for m in metrics),default=0.),
                capture_pct=round(100*out["useful_heat_wh"]/out["usable_wh"],3) if out["usable_wh"]>0 else None,
                estimates_not_actual_pv=True)
     return out
 
 
+def _merge_models(reference,measured):
+    """Keep every measured knot within the original measured range.
+
+    At equal setpoints retain the higher observed normalized value; tolerate
+    only the same small monotonic reversals as the individual fits. Neither
+    voltage nor temperature dependence is claimed to be fully identified.
+    """
+    if measured.max_level>reference.max_level or measured.first_positive_level<reference.first_positive_level:
+        raise ValueError("measured evidence outside reference range")
+    merged={}
+    for x,y in (*reference.knots,*measured.knots):
+        merged[x]=max(merged.get(x,0.),y)
+    fitted=[];prior=0.
+    for x,y in sorted(merged.items()):
+        if prior-y>max(15.,.05*prior):raise ValueError("inconsistent combined evidence")
+        prior=max(prior,y);fitted.append((x,prior))
+    return PhaseModel.validated(fitted,max(reference.reaction_s,measured.reaction_s))
+
+
 def load_evidence(db,plan,profile,temp_limit,margin):
-    run,batches=_previous(db,plan,profile,temp_limit,margin)
-    baseline=None
-    if batches:
-        try:baseline=dict(summarize([phase_metrics(b,plan) for b in batches]),run_id=run)
-        except (ValueError,KeyError,TypeError,StopIteration):pass
+    candidates=_matching_runs(db,plan,profile,temp_limit,margin)
+    references={r[0]:r for r in candidates if r[1]=="reference_nominal"}
+    pairs=[(references[r[2]["run_id"]],r) for r in candidates if r[1]=="measured_feedback" and r[2]["run_id"] in references]
+    ref,second=pairs[0] if pairs else (next(iter(references.values()),None),None)
+    run,batches,baseline=(ref[0],ref[3],ref[4]) if ref else (None,[],None)
+    previous_measured=second[4] if second else None
     # Prefer the existing strictly selected, completed real calibration.
     with db.connect(db.calibration) as con:
         row=con.execute("SELECT r.id,r.details_json FROM current_live_curve s JOIN calibration_runs r ON r.id=s.run_id WHERE s.singleton=1 AND r.mode='live' AND r.status='completed'").fetchone()
@@ -223,9 +285,19 @@ def load_evidence(db,plan,profile,temp_limit,margin):
                         try:delay=_phase_from_test(batches[p-1]).reaction_s
                         except (ValueError,TypeError,KeyError,IndexError):pass
                     models.append(PhaseModel.validated(pts,delay))
-                return ModelEvidence("selected_live_calibration",identifier,tuple(models),baseline)
+                return ModelEvidence("selected_live_calibration",identifier,tuple(models),baseline,previous_measured,(identifier,))
             except (ValueError,KeyError,IndexError,TypeError):pass
     if batches and baseline and baseline["complete"]:
-        try:return ModelEvidence("completed_reference_test_only",run,tuple(_phase_from_test(b) for b in batches),baseline)
+        try:
+            reference_models=tuple(_phase_from_test(b) for b in batches)
+            if second:
+                try:
+                    fitted=tuple(_merge_models(a,_phase_from_test(b)) for a,b in zip(reference_models,second[3]))
+                    return ModelEvidence("combined_completed_tests_only",run,fitted,baseline,previous_measured,(run,second[0]))
+                except (KeyError,ValueError,TypeError,IndexError):
+                    # Fail closed for the merge; explicitly labelled older
+                    # reference remains usable without promoting bad data.
+                    return ModelEvidence("completed_reference_test_only",run,reference_models,baseline,previous_measured,(run,),"combined_evidence_rejected")
+            return ModelEvidence("completed_reference_test_only",run,reference_models,baseline,None,(run,),"no_compatible_measured_run")
         except (KeyError,ValueError,TypeError,IndexError):pass
     raise ValueError("test_no_valid_measured_model")

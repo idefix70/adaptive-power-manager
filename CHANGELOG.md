@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.20 – Combined measured evidence and separately armed variable-surplus test
+- Merge stable measured knots from a matching completed reference and first-generation measured test, retaining the greater normalized value at shared knots, original observed bounds and conservative reaction wait. Reject inconsistent merges, retain labelled reference fallback, never recursively train on combined or variable-profile runs. Selected checked live calibration still takes precedence.
+- Keep the original 480-second total profile for direct comparisons against both runs; add an independently armed 480-second variable-surplus profile with lower peak fictional demand. No automatic start, concurrent phases or changes to safety guards, zero verification, reserve, energy or time limits.
+- Add per-step capture, reserve erosion, fictional import, duration and peak; compare only identical matched profiles and retain full evidence in observer.db, compact status attributes. No new DB schema or real calibration/live production control.
+
 ## 0.3.19 – Measured-model supervised hardware test
 - Separate explicit measured-model arm button; retain the nominal reference and existing start/abort controls. Prefer the selected completed, checked live calibration; otherwise derive bounded test-only phase knots from stable independent reports in a matching completed reference test. No fallback to fictional or failed calibration data, extrapolation or curve promotion.
 - Voltage-adjusted conservative interpolation, real WP feedback, bounded rises after fresh post-ack vectors and measured confirmation delays; preserve previous guard, ownership, zero shutdown, reserve, synthetic profile, duration and energy checks.

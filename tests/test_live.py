@@ -366,6 +366,46 @@ class LiveControllerTests(unittest.IsolatedAsyncioTestCase):
             c.test_abort();resume.set();self.assertFalse(await task)
         self.assertEqual(io.commands,[]);self.assertIsNone(c.guard.get())
 
+    async def test_combined_and_variable_hardware_profiles_isolated_and_compared(self):
+        io=self.enable_hardware_test();c=self.manager.live
+        self.assertTrue(c.test_arm());self.assertTrue(c.test_start());await c.task
+        reference=c.test_details["run_id"]
+        self.assertTrue(await c.test_arm_measured());self.assertTrue(c.test_start());await c.task
+        prior=c.test_details["run_id"]
+        self.assertEqual(c.test_status,"completed",c.test_error)
+        before=len(io.commands)
+        self.assertTrue(await c.test_arm_measured(),c.test_error)
+        self.assertEqual(len(io.commands),before)
+        model=c.test_details["model"]
+        self.assertEqual(model["source"],"combined_completed_tests_only")
+        self.assertEqual(model["source_run_ids"],(reference,prior))
+        self.assertTrue(c.test_start());await c.task
+        self.assertEqual(c.test_status,"completed",c.test_error)
+        comparison=c.test_details["comparison"]
+        self.assertTrue(comparison["matched"] and comparison["matched_previous_measured"])
+        self.assertEqual(comparison["previous_measured"]["run_id"],prior)
+        self.assertNotIn("steps",comparison["current"]["phases"][0])
+        before=len(io.commands)
+        self.assertTrue(await c.test_arm_measured("variable_steps"),c.test_error)
+        self.assertEqual(len(io.commands),before)
+        self.assertEqual(c.test_details["model"]["source_run_ids"],(reference,prior))
+        self.assertTrue(c.test_start());await c.task
+        self.assertEqual(c.test_status,"completed",c.test_error)
+        self.assertEqual(c.test_shutdown,"confirmed")
+        self.assertIsNone(c.guard.get());self.assertFalse(any(io.levels.values()))
+        comparison=c.test_details["comparison"]
+        self.assertFalse(comparison["matched"] or comparison["matched_previous_measured"])
+        self.assertEqual(comparison["current"]["profile_name"],"variable_steps")
+        self.assertIsNone(comparison["reference"])
+        self.assertTrue(comparison["current"]["complete"])
+        with sqlite3.connect(self.manager.db.observer) as db:
+            r=json.loads(db.execute("select details_json from observer_runs where event_type='hardware_pv_test_result' order by id desc limit 1").fetchone()[0])
+            self.assertEqual(r["variant"],"measured_variable")
+            self.assertEqual(len(r["comparison"]["current"]["phases"][0]["steps"]),13)
+            self.assertFalse(r["eligible_for_live_control"] or r["eligible_for_live_curve"])
+        with sqlite3.connect(self.manager.db.calibration) as db:
+            self.assertEqual(db.execute("select count(*) from current_live_curve").fetchone()[0],0)
+
     async def test_locked_default_arm_does_not_write(self):
         c=self.manager.live
         self.assertFalse(c.arm());self.assertFalse(c.start())

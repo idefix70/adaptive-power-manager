@@ -574,6 +574,9 @@
       },
       "hardware_pv_test_measured_arm": {
         "name": "Arm PV hardware test with measured model for 60 s (grid import, no start)"
+      },
+      "hardware_pv_test_variable_arm": {
+        "name": "Arm variable-surplus PV hardware test for 60 s (grid import, no start)"
       }
     }
   },

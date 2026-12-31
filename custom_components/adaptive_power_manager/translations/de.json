@@ -574,6 +574,9 @@
       },
       "hardware_pv_test_measured_arm": {
         "name": "PV-Hardwaretest mit Messmodell 60 s freigeben (Netzbezug, noch kein Start)"
+      },
+      "hardware_pv_test_variable_arm": {
+        "name": "PV-Hardwaretest Schwankungen 60 s freigeben (Netzbezug, noch kein Start)"
       }
     }
   },

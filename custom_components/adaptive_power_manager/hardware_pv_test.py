@@ -31,6 +31,12 @@ MAX_RECORDS=2400
 # active phases in this first experiment.
 STEPS=((10,0.),(30,.20),(35,.55),(35,.80),(30,.35),(20,0.))
 PHASE_SECONDS=sum(x[0] for x in STEPS)
+# Optional, separately armed test. Same length, lower maximum fictional
+# budget than the reference, with a zero interruption and 10–20 s plateaus.
+# Neither profile is provided to the regulator ahead of the current time.
+VARIABLE_STEPS=((10,0.),(15,.20),(12,.50),(10,.25),(14,.65),(10,.30),
+                (12,.55),(10,0.),(15,.40),(12,.65),(10,.25),(10,.45),(20,0.))
+TEST_PROFILES={"reference_steps":STEPS,"variable_steps":VARIABLE_STEPS}
 
 
 @dataclass(frozen=True)
@@ -42,9 +48,20 @@ class TestPlan:
     envelope_w: float
     max_seconds: float
     cleanup_seconds: float
+    profile_name: str="reference_steps"
+
+    @property
+    def steps(self):
+        return TEST_PROFILES[self.profile_name]
+
+    @property
+    def phase_seconds(self):
+        return sum(x[0] for x in self.steps)
 
     @classmethod
-    def from_settings(cls,config,reserve,tariffs,profile):
+    def from_settings(cls,config,reserve,tariffs,profile,profile_name="reference_steps"):
+        if profile_name not in TEST_PROFILES:
+            raise LiveFault("test_profile_invalid")
         if not math.isfinite(reserve) or not 0<=reserve<=100000:
             raise LiveFault("test_reserve_invalid")
         caps=tuple(min(config.caps[p-1],profile.limits[p].max_power_w) for p in PHASES)
@@ -55,31 +72,31 @@ class TestPlan:
         power=sum(max(l.max_power_w,l.max_voltage_v*l.max_current_a) for l in profile.limits.values())
         max_seconds=min(MAX_TEST_SECONDS,profile.max_run_minutes*60.)
         cleanup=profile.watchdog_timeout_s+OFF_ATTEMPTS*(3*COMMAND_WAIT+OFF_WAIT)+COMMAND_WAIT
-        if max_seconds<3*PHASE_SECONDS+60:
+        if max_seconds<3*sum(s[0] for s in TEST_PROFILES[profile_name])+60:
             raise LiveFault("test_profile_duration_too_short")
         if not math.isfinite(power) or power<=0 or power*(max_seconds+cleanup)/3600>=ENERGY_LIMIT_WH:
             raise LiveFault("test_energy_envelope_too_large")
-        return cls(config,reserve,tariffs,caps,power,max_seconds,cleanup)
+        return cls(config,reserve,tariffs,caps,power,max_seconds,cleanup,profile_name)
 
     def metadata(self):
         return {"energy_ceiling_wh":ENERGY_LIMIT_WH,"planned_power_envelope_w":self.envelope_w,
                 "planned_upper_wh":round(self.envelope_w*(self.max_seconds+self.cleanup_seconds)/3600,3),
                 "max_test_seconds":self.max_seconds,"cleanup_allowance_seconds":self.cleanup_seconds,
-                "synthetic_phase_seconds":PHASE_SECONDS,"synthetic_steps":list(STEPS),
+                "profile_name":self.profile_name,"synthetic_phase_seconds":self.phase_seconds,"synthetic_steps":list(self.steps),
                 "reserve_w":self.reserve,"virtual_caps_w":self.caps,
                 "tariffs_eur_kwh":{"import":self.tariffs.import_eur_kwh,"export":self.tariffs.export_eur_kwh},
                 "concurrent_phases":1,"energy_is_estimate":True,
                 "physical_energy_cap_not_guaranteed":True}
 
     def gross(self,p,elapsed):
-        for seconds,fraction in STEPS:
+        for seconds,fraction in self.steps:
             if elapsed<seconds:
                 return self.reserve+fraction*self.caps[p-1] if fraction>0 else 0.
             elapsed-=seconds
         return 0.
 
 
-def prepare_test(manager,profile):
+def prepare_test(manager,profile,profile_name="reference_steps"):
     """Snapshot only valid, existing local options; never change settings."""
     try:
         options=dict(getattr(manager.entry,"options",{}))
@@ -94,7 +111,7 @@ def prepare_test(manager,profile):
     reserve=reserve_w(helper.state if helper else None,helper.attributes.get("unit_of_measurement") if helper else None)
     if reserve is None:
         raise LiveFault("test_reserve_invalid")
-    return TestPlan.from_settings(config,reserve,tariffs,profile)
+    return TestPlan.from_settings(config,reserve,tariffs,profile,profile_name)
 
 
 class RecordingIO:
@@ -420,7 +437,7 @@ class HardwarePVTest:
         self.phase_start=self.io.mono()
         self.not_before_wall=self.io.wall()
         self.preflight()
-        while self.io.mono()-self.phase_start<PHASE_SECONDS:
+        while self.io.mono()-self.phase_start<self.plan.phase_seconds:
             self._clock()
             now=self.io.mono()
             gross=self.plan.gross(p,now-self.phase_start)

@@ -7,7 +7,7 @@ from adaptive_power_manager.economic_comparison import Tariffs
 from adaptive_power_manager.live_config import LiveProfile
 from adaptive_power_manager.live_runner import LiveRunner,LiveFault
 from adaptive_power_manager.hardware_pv_test import HardwarePVTest,TestPlan
-from adaptive_power_manager.hardware_pv_model import PhaseModel,ModelEvidence,phase_metrics,summarize
+from adaptive_power_manager.hardware_pv_model import PhaseModel,ModelEvidence,phase_metrics,summarize,_merge_models
 from adaptive_power_manager.telemetry import reading
 
 
@@ -48,6 +48,37 @@ class MeasuredModelTests(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(m.upper(x,240.),budget+1e-8)
             self.assertEqual(x*2,round(x*2))
         with self.assertRaises(ValueError):PhaseModel.validated(((0,0),(30,100),(50,90),(70,600)))
+
+    def test_merge_retains_maximum_at_shared_knots_and_range(self):
+        a=PhaseModel.validated(((0,0),(35,100),(50,500),(70,1400)),3.)
+        b=PhaseModel.validated(((0,0),(40,200),(50,480),(60,900),(70,1340)),2.)
+        merged=_merge_models(a,b)
+        self.assertEqual(merged.max_level,70.)
+        self.assertEqual(dict(merged.knots)[50.],500.)
+        self.assertEqual(dict(merged.knots)[70.],1400.)
+        self.assertEqual(dict(merged.knots)[40.],200.)
+        self.assertEqual(merged.reaction_s,3.)
+        with self.assertRaises(ValueError):
+            _merge_models(a,PhaseModel.validated(((0,0),(40,200),(50,400),(75,1600)),2.))
+        with self.assertRaises(ValueError):
+            _merge_models(a,PhaseModel.validated(((0,0),(40,200),(55,220),(70,1400)),2.))
+
+    async def test_variable_profile_is_bounded_and_step_evidence_is_separate(self):
+        from dataclasses import replace
+        test,io=build(True)
+        plan=replace(test.plan,profile_name="variable_steps")
+        self.assertEqual(plan.phase_seconds,160)
+        self.assertLess(max(v for t,v in plan.steps),.8)
+        self.assertEqual(plan.gross(1,85),0.)
+        test.plan=plan;test.io.plan=plan
+        test.preflight();test.authorize();await test.run_phase(1)
+        metrics=phase_metrics({"phase":1,"phase_start_mono":test.phase_start,
+            "raw":test.io.rows,"transitions":test.transitions},plan)
+        self.assertEqual(len(metrics["steps"]),len(plan.steps))
+        self.assertAlmostEqual(sum(x["usable_wh"] for x in metrics["steps"]),metrics["usable_wh"],places=3)
+        self.assertTrue(any(x["direction"]=="down" and x["usable_w"]==0 for x in metrics["steps"]))
+        self.assertTrue(all(v<=test.evidence.phases[0].max_level for p,v in io.commands if p==1))
+        self.assertTrue(await test.shutdown());self.assertFalse(any(io.levels.values()))
 
     async def run_trial(self,measured):
         test,io=build(measured);test.preflight();test.authorize();await test._zero("initial")
