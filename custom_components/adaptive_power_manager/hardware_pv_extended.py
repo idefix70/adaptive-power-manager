@@ -196,7 +196,7 @@ def validated_model(db,profile,limit,margin):
                      Tariffs(tariffs["import"],tariffs["export"]),profile,"variable_steps","adaptive_750")
                 plan=plan_from_case(case,base,profile,cfg)
                 comp=result["comparison"]
-                if (start["version"] not in ("0.3.33","0.3.34")
+                if (start["version"] not in ("0.3.33","0.3.34","0.3.35")
                     or not _match_start(start,profile,limit,margin,case.evidence,plan.metadata())
                     or result["plan"]!=meta or result["status"]!="completed" or not _flags(result)
                     or not comp["complete"] or not comp["coverage_passed"] or not comp["full_parallel_confirmed"]
@@ -266,7 +266,12 @@ class ExtendedPlan(DynamicPlan):
                     model=self.extended.metadata(),pressure=self.pressure_config.metadata(),
                     synthetic_usable_steps_fraction=STEPS,final_cycle_steps_fraction=LAST_STEPS,
                     no_automatic_restart=True,eligible_for_live_control=False,
-                    upper_at_approved_max_voltage=True,no_unmeasured_upper_interpolation=True)
+                    upper_at_approved_max_voltage=True,no_unmeasured_upper_interpolation=True,
+                    below_model_reduction_policy={"only_positive_downward_setpoint":True,
+                        "minimum_advancing_vectors":4,"minimum_span_s":2.9,
+                        "wp_and_ap_decrease_required":True,"voltage_normalized_decrease_required":True,
+                        "unchanged_upper_planning_and_timeout":True,
+                        "diagnostic_only_no_model_learning":True})
 
     def status_metadata(self):
         # HA Recorder state attributes should remain compact. The detailed
@@ -328,27 +333,114 @@ class ExtendedTest(DynamicCascadeTest):
         ack=self.io.wall()
         self.pending={"phase":p,"old":old,"new":x,"ack":ack,"reason":reason,
                       "before_wp":vals[p]["wp"],"before_ap":vals[p]["ap"],"before_vp":vals[p]["vp"],
-                      "under_samples":[],"extended_samples":[],
+                      "under_samples":[],"extended_samples":[],"reduction_samples":[],
                       "deadline":self.io.mono()+(OFF_WAIT if x==0 else FEEDBACK_WAIT),"zeros":0,"stamps":None}
         self.last_ack=ack
+
+    def _band(self,p,x,voltage,direction):
+        band=self.dynamic_plan.extended.band(p,x,voltage,direction)
+        if band:return band
+        # The old fit can describe a supported low target, never the
+        # preceding high setpoint. Keep its original response bounds.
+        center=_nominal(self.evidence.fits[p-1].curve,x,voltage)
+        tol=max(25.,.12*center)
+        model=self.dynamic_plan.response
+        ref=model.lower(p,x,voltage,center) if model else None
+        return min(center-tol,ref["lower_w"]) if ref else center-tol,center+tol,center
+
+    def _confirm_below_model_reduction(self,wall,r,vals,band):
+        """Confirm physical downward response, not agreement with the model.
+
+        Called after the existing live electrical/thermal/pressure and
+        feedback checks. Never applies to rises, zero, or over-response.
+        Require four jointly advancing electrical and grid report vectors,
+        measurable WP and AP declines even after voltage normalization,
+        a stable plateau, and other phases within their existing bands.
+        Neither budgeting nor training incorporates the lower readings.
+        """
+        c=self.pending;p=c["phase"];x=c["new"];v=vals[p]
+        if not 0<x<c["old"]:return False
+        lo,hi,center=band
+        samples=c["reduction_samples"]
+        stamps=tuple(s for q in PHASES for s in self.runner._stamps(r,q))
+        grid=tuple(self.io.grid[1])
+        before_wp,before_ap,before_vp=c["before_wp"],c["before_ap"],c["before_vp"]
+        scale=(230./v["vp"])**2;old_scale=(230./before_vp)**2
+        # A voltage decrease alone must not qualify as a verified response.
+        # At least 10% of a modeled meaningful reduction plus the existing
+        # minimum 2 W/0.02 A directional evidence, in both raw and scaled WP.
+        delta=max(2.,.10*max(0.,before_wp-center))
+        ready=(bool(grid)
+               and min(stamps)>c["ack"] and max(stamps)<=wall
+               and max(stamps)-min(stamps)<=2. and min(grid)>c["ack"]
+               and max(grid)<=wall and abs(min(grid)-min(stamps))<=3.5
+               and wall-c["ack"]>=self.evidence.phases[p-1].reaction_s
+               and abs(v["slp"]-x)<=SLP_TOL and abs(v["ilp"]-x)<=ILP_TOL
+               and 2.<v["wp"]<=hi and v["ap"]>.02
+               and before_wp-v["wp"]>=delta
+               and before_ap-v["ap"]>.02
+               and before_wp*old_scale-v["wp"]*scale>=max(2.,delta*old_scale)
+               and before_ap*(230./before_vp)-v["ap"]*(230./v["vp"])>.02)
+        for q,qx in self.active.items():
+            if q==p:continue
+            qv=vals[q]
+            qlo,qhi,_=self._band(q,qx,qv["vp"],"up")
+            if not (abs(qv["slp"]-qx)<=SLP_TOL and abs(qv["ilp"]-qx)<=ILP_TOL
+                    and qlo<=qv["wp"]<=qhi and qv["ap"]>.02):
+                ready=False
+        if not ready:
+            # Contradictory electrical measurements reset the window even
+            # if a grid pair has only partially advanced.
+            samples.clear()
+            return False
+        if grid!=self.grid_progress.last_pair:return False
+        if samples:
+            prev=samples[-1]
+            if (min(stamps)-min(prev[0])>3.5 or any(a<b for a,b in zip(stamps,prev[0]))
+                    or any(a<b for a,b in zip(grid,prev[1]))):
+                samples.clear()
+            elif not (all(a>b for a,b in zip(stamps,prev[0])) and all(a>b for a,b in zip(grid,prev[1]))):
+                return False
+        samples.append((stamps,grid,v["wp"],v["ap"],lo,v["vp"]));samples[:]=samples[-4:]
+        if (len(samples)!=4 or min(samples[-1][0])-min(samples[0][0])<2.9
+            or not any(a[2]<a[4] for a in samples)):
+            return False
+        powers=[a[2] for a in samples];currents=[a[3] for a in samples]
+        if (max(powers)-min(powers)>max(15.,.05*median(powers))
+            or max(currents)-min(currents)>max(.05,.05*median(currents))):
+            return False
+        self.active[p]=x
+        self.transitions.append({"phase":p,"old_pct":c["old"],"new_pct":x,"reason":c["reason"],
+            "ack_wall":c["ack"],"confirmed_wall":wall,
+            "confirmation_mode":"extended_reduction_below_model",
+            "model_conformance":False,"direction_expected_w":center,"observed_context_band_w":[lo,hi],
+            "before_wp_w":before_wp,"before_ap_a":before_ap,"before_vp_v":before_vp,
+            "measured_wp_w":median(powers),"measured_ap_a":median(currents),
+            "measured_wp_range_w":[min(powers),max(powers)],
+            "minimum_observed_wp_230v_w":min(a[2]*(230./a[5])**2 for a in samples),
+            "minimum_observed_ap_a":min(currents),"vectors":len(samples),
+            "not_a_model_validation_or_new_training_point":True})
+        self.pending=None
+        return True
 
     def _confirm(self,wall,r,vals):
         c=self.pending;p=c["phase"];x=c["new"];v=vals[p]
         direction="up" if x>c["old"] else "down"
         band=self.dynamic_plan.extended.band(p,x,v["vp"],direction)
-        # Keep the older, independently validated low model and zero checks
-        # unchanged where no new exact point was measured.
-        if not band:
-            if not x or (c["old"]<=self.evidence.fits[p-1].curve.max_level and
-                    all(qx<=self.evidence.fits[q-1].curve.max_level for q,qx in self.active.items())):
-                return super()._confirm(wall,r,vals)
-            # Descending directly out of the new range: do not ask the
-            # old fit to extrapolate the preceding positive setpoint.
-            center=_nominal(self.evidence.fits[p-1].curve,x,v["vp"])
-            tol=max(25.,.12*center)
-            model=self.dynamic_plan.response
-            ref=model.lower(p,x,v["vp"],center) if model else None
-            band=(min(center-tol,ref["lower_w"]) if ref else center-tol,center+tol,center)
+        # Keep the older, independently validated rise model and measured
+        # zero checks unchanged where no new exact point was measured.
+        if not x:return super()._confirm(wall,r,vals)
+        legacy=(band is None and c["old"]<=self.evidence.fits[p-1].curve.max_level
+                and all(qx<=self.evidence.fits[q-1].curve.max_level for q,qx in self.active.items()))
+        if legacy and direction=="up":return super()._confirm(wall,r,vals)
+        if not band:band=self._band(p,x,v["vp"],direction)
+        # Physical confirmation is separate from model conformance. The
+        # original confirmation path still handles all nominal readings.
+        if direction=="down" and self._confirm_below_model_reduction(wall,r,vals,band):
+            self.progress({"below_model_reductions":sum(t.get("confirmation_mode")==
+                "extended_reduction_below_model" for t in self.transitions)})
+            return
+        if legacy:return super()._confirm(wall,r,vals)
         lo,hi,center=band
         stamps=tuple(s for q in PHASES for s in self.runner._stamps(r,q))
         grid=min(self.io.grid[1])
@@ -391,8 +483,16 @@ class ExtendedTest(DynamicCascadeTest):
             raise LiveFault("extended_response_unconfirmed",f"L{p}",{"target_pct":x,"direction":direction,
                 "direction_expected_w":center,"observed_context_band_w":[lo,hi],"values":v,"vectors":len(samples)})
 
+    async def point(self,cycle):
+        result=await super().point(cycle)
+        deviations=[t for t in result["transitions"] if t.get("confirmation_mode")=="extended_reduction_below_model"]
+        result["below_model_reductions"]=len(deviations)
+        result["reduction_model_conformance_passed"]=not deviations
+        return result
+
     def comparison(self):
         c=super().comparison()
+        deviations=[t for t in self.transitions if t.get("confirmation_mode")=="extended_reduction_below_model"]
         # A completed test must actually use the newly supported range,
         # not just spend time at some old low-load combination.
         high={p:any(t["phase"]==p and t["new_pct"]==self.dynamic_plan.levels[p-1]
@@ -400,4 +500,6 @@ class ExtendedTest(DynamicCascadeTest):
                     for cy in self.points for t in cy["transitions"]) for p in PHASES}
         return dict(c,coverage_passed=c["coverage_passed"] and all(high.values()),
                     extended_phase_coverage=high,approved_voltage_limited_levels_pct=self.dynamic_plan.levels,
+                    below_model_reductions=len(deviations),reduction_model_conformance_passed=not deviations,
+                    below_model_reduction_diagnostics=deviations,
                     not_continuous_operation_validation=True)

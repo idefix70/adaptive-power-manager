@@ -235,3 +235,116 @@ class ExtendedTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(events[-1][1]["comparison"]["coverage_passed"])
                     self.assertIsNone(c.guard.get())
                     self.assertIsNone(c.guard.get_alarm())
+
+    async def _downward_probe(self,kind,target=60.):
+        """Start from an already confirmed synthetic positive state."""
+        t,io=experiment()
+        t.preflight();await t.zero();t.authorize()
+        t.active[1]=70.;io.levels[1]=70.
+        _,_,vals,_=t._checked_dynamic()
+        before=dict(vals[1]);upper=t._upper(1,target)
+        await t._request(1,target,"reduce_tail",vals)
+        original=io.read
+        def read():
+            wall,rows=original()
+            if io.levels[1]==target:
+                lo,hi,center=t._band(1,target,230.,"down")
+                wp=lo-5.+.2*(int(io.t)%3-1)
+                ap=wp/230.;vp=230.
+                if kind=="high":wp=hi+20.;ap=wp/vp
+                elif kind=="no_current_drop":ap=before["ap"]
+                elif kind=="zero":wp=ap=0.
+                elif kind=="voltage_only":
+                    # Raw W/A decline due to reduced V, without a real
+                    # voltage-normalized load change. Contradict model band.
+                    vp=220.
+                    wp=lo*.82;ap=wp/vp
+                    t.pending["before_wp"]=wp*(250./vp)**2
+                    t.pending["before_ap"]=ap*250./vp
+                    t.pending["before_vp"]=250.
+                elif kind=="unstable":
+                    wp=lo-10.-(100. if int(io.t)%4<2 else 0.);ap=wp/vp
+                for k,v,u in (("wp",wp,"W"),("ap",ap,"A"),("vp",vp,"V")):
+                    rows[k+"1"]=reading(k+"1",v,u,wall,wall)
+            return wall,rows
+        io.read=read
+        try:
+            while t.pending:
+                await io.sleep(1.)
+                wall,r,vals,_=t._checked_dynamic()
+                t._confirm(wall,r,vals)
+            self.assertEqual(t._upper(1,target),upper)
+            return t,io
+        except LiveFault:
+            self.assertTrue(await t.shutdown())
+            self.assertFalse(any(io.levels.values()))
+            raise
+
+    async def test_real_underresponse_down_only_logged_separately(self):
+        for target in (60.,52.):
+            with self.subTest(target=target):
+                t,io=await self._downward_probe("below",target)
+                last=t.transitions[-1]
+                self.assertEqual(last["confirmation_mode"],"extended_reduction_below_model")
+                self.assertFalse(last["model_conformance"])
+                self.assertLess(last["measured_wp_w"],last["observed_context_band_w"][0])
+                self.assertLess(last["measured_ap_a"],last["before_ap_a"])
+                self.assertEqual(last["vectors"],4)
+                self.assertGreaterEqual(last["confirmed_wall"]-last["ack_wall"],3.)
+                summary=t.comparison()
+                self.assertEqual(summary["below_model_reductions"],1)
+                self.assertFalse(summary["reduction_model_conformance_passed"])
+                self.assertFalse(summary["coverage_passed"])
+                self.assertTrue(await t.shutdown())
+
+    async def test_below_model_reduction_guard_negative_cases(self):
+        for kind in ("high","no_current_drop","zero","voltage_only","unstable"):
+            with self.subTest(kind=kind):
+                with self.assertRaisesRegex(LiveFault,"extended_response_unconfirmed"):
+                    await self._downward_probe(kind)
+
+    async def test_partial_or_duplicate_grid_pair_cannot_confirm_reduction(self):
+        t,io=experiment()
+        t.preflight();await t.zero();t.authorize()
+        t.active[1]=70.;io.levels[1]=70.
+        _,_,vals,_=t._checked_dynamic()
+        await t._request(1,60.,"reduce_tail",vals)
+        io.scale=.80
+        # Both components don't advance together; original stale-grid guard
+        # remains authoritative and should stop before any new confirmation.
+        anchor=t.io.wall()
+        t.io.grid_reader=lambda wall:(-450.,(wall,anchor),{},None)
+        with self.assertRaises(LiveFault):
+            while t.pending:
+                await io.sleep(1.)
+                wall,r,vals,_=t._checked_dynamic();t._confirm(wall,r,vals)
+        self.assertFalse(any(a.get("confirmation_mode")=="extended_reduction_below_model" for a in t.transitions))
+        self.assertTrue(await t.shutdown())
+
+    async def test_complete_cycle_coverage_despite_verified_reduction_deviation(self):
+        t,io=experiment()
+        original=io.read
+        forced=None
+        def read():
+            nonlocal forced
+            wall,rows=original()
+            if t.pending and 0<t.pending["new"]<t.pending["old"] and forced is None:
+                forced=(t.pending["phase"],t.pending["new"])
+            if forced and io.levels[forced[0]]==forced[1] and not t.points:
+                p,x=forced;lo=t._band(p,x,230.,"down")[0]
+                w=lo-5.+.2*(int(io.t)%3-1)
+                rows[f"wp{p}"]=reading(f"wp{p}",w,"W",wall,wall)
+                rows[f"ap{p}"]=reading(f"ap{p}",w/230.,"A",wall,wall)
+            return wall,rows
+        io.read=read
+        t.preflight();await t.zero()
+        for i in range(4):
+            t.authorize();result=await t.point(i)
+            self.assertEqual(result["below_model_reductions"],int(i==0))
+            t.io.rows=[];t.io.commands=[]
+        c=t.comparison()
+        self.assertTrue(c["coverage_passed"])
+        self.assertFalse(c["reduction_model_conformance_passed"])
+        self.assertEqual(c["below_model_reductions"],1)
+        self.assertTrue(await t.shutdown())
+        self.assertFalse(any(io.levels.values()))

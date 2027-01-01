@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.35 – Separate verified downward response from model conformance
+- In the extended supervised cascade only, confirm a positive setpoint reduction below the modeled lower response bound with four advancing paired, stable electrical and grid report vectors, matching SLP/ILP, genuine WP/AP decline including voltage normalization and plausible remaining phases.
+- Preserve all rises, high-side bounds, zero verification, deadlines, planned upper budget, time/energy/profile limits, pressure checks, ownership and alarm. Record the measured reduction separately from model agreement; no learning or automatic live-control promotion.
+
 ## 0.3.34 – Extended direction-aware supervised dynamic cascade
 - Independently verify the completed full-range archive against actual commands, raw advancing plateau vectors, triple hold and measured zero. Reconstruct the historical experimental settings; current virtual caps no longer invalidate this evidence, the fixed staircase or the limited guarded shadow.
 - Use exact upper measured levels with separate directional centers, pooled observed response bounds and a monotone conservative upper planning model at approved maximum voltage. Preserve old lower support, hard electrical/thermal/pressure constraints, ownership, 750 W modeled rise and confirmed zero. No forced 100% under voltage/cap restrictions.

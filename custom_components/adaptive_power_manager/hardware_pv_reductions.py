@@ -60,7 +60,7 @@ def _adaptive_archives(path,legacy,fits):
                 if not match:
                     continue
                 sid,start=match[0],json.loads(match[1])
-                if (not _test_only(start) or start["version"] not in ("0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34")
+                if (not _test_only(start) or start["version"] not in ("0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35")
                         or start["variant"]!=d["variant"] or start["plan"]!=d["plan"]
                         or start["model"]!=expected or start["profile"]!=profile
                         or start["temperature_limit_c"]!=limit or start["temperature_margin_c"]!=margin):

@@ -2,7 +2,12 @@
 
 Native Home-Assistant-Integration zur schrittweisen Entwicklung einer intelligenten PV-Überschussregelung für drei unabhängig gemessene, modulierbare Heizlasten.
 
-**Version 0.3.34 – erweitertes richtungsabhängiges Messmodell und beaufsichtigter dynamischer Kaskadentest.** Noch keine produktive automatische Regelung.
+**Version 0.3.35 – getrennte Bestätigung der Leistungsreduzierung und Modellübereinstimmung.** Noch keine produktive automatische Regelung.
+
+## Bestätigte Abregelung unterhalb des Modells (v0.3.35)
+
+- Nur im beaufsichtigten erweiterten Kaskadentest: Eine positive Sollwertreduzierung kann als physisch bestätigt gelten, wenn die wirkliche Leistung unterhalb der modellierten unteren Antwortgrenze liegt, aber mindestens vier vollständig fortschreitende elektrische und gepaarte Netzmeldungsvektoren über mindestens 2,9 s eine stabile WP/AP-Reduktion belegen. Die Reduktion muss sowohl bei tatsächlicher Spannung als auch nach Spannungsnormierung erkennbar sein. SLP/ILP müssen den neuen Sollwert bestätigen, die anderen aktiven Phasen innerhalb ihres Modells liegen. Nullzustand, Überantwort, positive Anhebungen, Reaktionsfrist, festgelegte Schutzgrenzen, Guard, Druckprüfung und Alarm bleiben unverändert.
+- Abweichungen werden als `extended_reduction_below_model` mit Vorher-/Nachher-Messwerten protokolliert. `comparison.below_model_reductions` und `comparison.reduction_model_conformance_passed` trennen bestätigte Abregelung von Modellübereinstimmung. Keine automatische Aufweichung der Planungsobergrenze, kein Lernen aus dieser Ausnahme, keine Freigabe des Produktivbetriebs. Derselbe erweiterte Freigabe-/Startbutton und dasselbe Testprofil wie bei v0.3.34.
 
 ## Erweiterter dynamischer Kaskadentest (v0.3.34)
 

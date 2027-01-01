@@ -140,7 +140,7 @@ def prepare_dynamic(db,base,profile,limit,margin,evidence,budget_w=750.):
             try:
                 run=result["run_id"]
                 sid,start=next((i,s) for i,s in starts if i<rid and s["run_id"]==run)
-                if (start["version"] not in ("0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34") or not _match_start(start,profile,limit,margin,evidence,low.metadata())
+                if (start["version"] not in ("0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35") or not _match_start(start,profile,limit,margin,evidence,low.metadata())
                         or result["plan"]!=start["plan"] or result["status"]!="completed"
                         or result["eligible_for_live_control"] is not False or result["eligible_for_live_curve"] is not False
                         or result["comparison"]["complete"] is not True or not _verified_off(result)):
@@ -174,7 +174,7 @@ def prepare_dynamic(db,base,profile,limit,margin,evidence,budget_w=750.):
             try:
                 run=result["run_id"]
                 sid,start=next((i,s) for i,s in low_start if i<rid and s["run_id"]==run)
-                if (start["version"] not in ("0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34") or not _match_start(start,profile,limit,margin,evidence,low_plan.metadata())
+                if (start["version"] not in ("0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35") or not _match_start(start,profile,limit,margin,evidence,low_plan.metadata())
                         or result["plan"]!=start["plan"] or result["status"]!="completed"
                         or result["comparison"]["coverage_passed"] is not True or not _verified_off(result)):
                     continue
@@ -209,7 +209,7 @@ def _load_response_model(con,strict,low,profile,limit,margin,evidence):
             # The cycle itself must have exclusively nominal/zero confirmations.
             plan.pop("parallel_response_reference",None)
             plan.pop("empirical_response_model",None)
-            if (start["version"] not in ("0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34")
+            if (start["version"] not in ("0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35")
                 or not any(_match_start(dict(start,plan=plan),profile,limit,margin,evidence,m.metadata())
                            for m in (strict,low))
                 or result["plan"]!=start["plan"] or not _verified_off(result)
