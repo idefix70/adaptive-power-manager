@@ -700,6 +700,12 @@
       "hardware_pv_full_range_start": {
         "name": "Vollbereichsmessfahrt starten (alle drei Phasen)"
       },
+      "hardware_pv_extended_arm": {
+        "name": "Erweiterten dynamischen Kaskadentest 60 s freigeben (kein Start)"
+      },
+      "hardware_pv_extended_start": {
+        "name": "Erweiterten dynamischen Kaskadentest starten (alle Phasen)"
+      },
       "live_alarm_ack": {
         "name": "PV-Alarm nach Anlagenprüfung quittieren"
       }

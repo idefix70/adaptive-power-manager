@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.34 – Extended direction-aware supervised dynamic cascade
+- Independently verify the completed full-range archive against actual commands, raw advancing plateau vectors, triple hold and measured zero. Reconstruct the historical experimental settings; current virtual caps no longer invalidate this evidence, the fixed staircase or the limited guarded shadow.
+- Use exact upper measured levels with separate directional centers, pooled observed response bounds and a monotone conservative upper planning model at approved maximum voltage. Preserve old lower support, hard electrical/thermal/pressure constraints, ownership, 750 W modeled rise and confirmed zero. No forced 100% under voltage/cap restrictions.
+- Separate manually armed extended rotating four-cycle test with fictional surplus, genuine telemetry, persistent alarm and explicit coverage checks. Store raw results in existing observer DB; do not promote to production, calibration or automatic restart.
+
 ## 0.3.33 – Pressure guard and supervised full-range characterization
 - Select current/maximum water pressure independently of electrical channel mapping. Additional software cutoff is 0.2 bar below configured maximum; validate units, report freshness and configured pressure, preserve zero-only shutdown despite invalid pressure.
 - New explicitly armed full-range staircase uses matched 750/1000 W archives for the previously tested initial anchor, then measures with <=5 percentage-point increments up to 100%, serialized across phases; measured triple hold and reverse reductions. No extrapolation of existing fit; preserve approved hard limits, ownership, zero verification, energy/time budget. Separate test result, not dynamic or production qualification.

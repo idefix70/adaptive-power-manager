@@ -25,6 +25,8 @@ from .hardware_pv_cascade_live import (DynamicPlan,DynamicCascadeTest,prepare_dy
 from .hardware_pv_model import load_evidence,phase_metrics,summarize
 from .hardware_pv_full_range import (FullRangePlan,FullRangeTest,prepare_full_range,
     START_EVENT as FULL_START,POINT_EVENT as FULL_POINT,RESULT_EVENT as FULL_RESULT)
+from .hardware_pv_extended import (ExtendedPlan,ExtendedTest,prepare_extended,
+    START_EVENT as EXTENDED_START,POINT_EVENT as EXTENDED_POINT,RESULT_EVENT as EXTENDED_RESULT)
 from .hardware_pv_adaptive import load_adaptive_evidence,variant_name,adaptive_phase_metrics,adaptive_summary,compare_adaptive_pair
 
 
@@ -106,7 +108,7 @@ class LiveController:
         if self.busy and self.operation=="hardware_test":
             return self.test_status
         if self.armed_until>time.monotonic():
-            return "armed" if self.armed_mode in ("hardware_test","parallel_test","dynamic_cascade_test","full_range_test") else "locked"
+            return "armed" if self.armed_mode in ("hardware_test","parallel_test","dynamic_cascade_test","full_range_test","extended_range_test") else "locked"
         if self.test_status in ("completed","aborted","failed"):
             return self.test_status
         return "ready"
@@ -345,14 +347,14 @@ class LiveController:
         return True
 
     def test_abort(self):
-        if self.test_preparing or (self.operation=="hardware_test" and self.busy) or self.armed_mode in ("hardware_test","parallel_test","dynamic_cascade_test","full_range_test"):
+        if self.test_preparing or (self.operation=="hardware_test" and self.busy) or self.armed_mode in ("hardware_test","parallel_test","dynamic_cascade_test","full_range_test","extended_range_test"):
             self.abort()
 
     def _parallel_test(self,plan,evidence):
         def settings_ok():
             try:
                 return (prepare_test(self.m,self.profile,"variable_steps","adaptive_750")==plan.base
-                    and (not isinstance(plan,FullRangePlan) or self.pressure_config()==plan.pressure_config))
+                    and (not isinstance(plan,(FullRangePlan,ExtendedPlan)) or self.pressure_config()==plan.pressure_config))
             except Exception:
                 return False
         def grid(wall):
@@ -360,7 +362,7 @@ class LiveController:
         def progress(data):
             self.test_details.update(data)
             self.publish()
-        cls=FullRangeTest if isinstance(plan,FullRangePlan) else DynamicCascadeTest if isinstance(plan,DynamicPlan) else ParallelTest
+        cls=ExtendedTest if isinstance(plan,ExtendedPlan) else FullRangeTest if isinstance(plan,FullRangePlan) else DynamicCascadeTest if isinstance(plan,DynamicPlan) else ParallelTest
         return cls(self.runner(),plan,grid,settings_ok,progress,evidence)
 
     async def test_arm_parallel(self,dynamic_budget=None):
@@ -397,7 +399,7 @@ class LiveController:
             self.test_preparing=False
             self.publish()
 
-    async def test_arm_full(self):
+    async def test_arm_full(self,extended=False):
         if not self._test_available() or self.alarm:return False
         self.armed_until=0;self.armed_mode=None;self.test_plan=None;self.test_evidence=None
         self.test_preparing=True;self.stop_requested=False
@@ -407,44 +409,45 @@ class LiveController:
                 raise LiveFault("full_range_approved_profile_and_pressure_required")
             self.pressure_check(pressure)
             base=prepare_test(self.m,self.profile,"variable_steps","adaptive_750")
-            plan,evidence=await self.m._db(prepare_full_range,self.m.db,base,self.profile,
+            plan,evidence=await self.m._db(prepare_extended if extended else prepare_full_range,self.m.db,base,self.profile,
                                              self.m.limit,self.m.margin,pressure)
             if (self.stop_requested or not self._test_available(allow_preparing=True) or self.alarm
                 or self.pressure_config()!=pressure or prepare_test(self.m,self.profile,"variable_steps","adaptive_750")!=base):
                 raise LiveFault("test_preparation_cancelled_or_changed")
             self._parallel_test(plan,evidence).preflight()
-            self.test_plan=plan;self.test_evidence=evidence;self.armed_mode="full_range_test"
+            self.test_plan=plan;self.test_evidence=evidence;self.armed_mode="extended_range_test" if extended else "full_range_test"
             self.armed_until=time.monotonic()+ARM_SECONDS
             self.test_status="ready";self.test_shutdown="idle";self.test_error=""
-            self.test_details={"plan":plan.metadata(),"variant":"full_range_characterization"}
+            self.test_details={"plan":plan.status_metadata() if extended else plan.metadata(),"variant":"extended_dynamic_cascade" if extended else "full_range_characterization"}
             return True
         except Exception as exc:
             self.test_status="failed";self.test_error=str(exc)[:180]
-            self.test_details={"variant":"full_range_characterization","fault_details":getattr(exc,"diagnostic",{})}
+            self.test_details={"variant":"extended_dynamic_cascade" if extended else "full_range_characterization","fault_details":getattr(exc,"diagnostic",{})}
             return False
         finally:
             self.test_preparing=False;self.publish()
 
-    def test_start_full(self):
-        return self.test_start_parallel(full=True)
+    def test_start_full(self,extended=False):
+        return self.test_start_parallel(full=not extended,extended=extended)
 
-    def test_start_parallel(self,dynamic=False,full=False):
-        expected="full_range_test" if full else "dynamic_cascade_test" if dynamic else "parallel_test"
-        if (not self._test_available() or full and self.alarm or self.armed_mode!=expected
+    def test_start_parallel(self,dynamic=False,full=False,extended=False):
+        dynamic=dynamic or extended
+        expected="extended_range_test" if extended else "full_range_test" if full else "dynamic_cascade_test" if dynamic else "parallel_test"
+        if (not self._test_available() or (full or extended) and self.alarm or self.armed_mode!=expected
                 or self.armed_until<=time.monotonic() or self.test_plan is None):
             return False
         plan,evidence=self.test_plan,self.test_evidence
         self.armed_until=0;self.armed_mode=None;self.test_plan=None;self.test_evidence=None
         try:
             if (prepare_test(self.m,self.profile,"variable_steps","adaptive_750")!=plan.base
-                or full and (not isinstance(plan,FullRangePlan) or self.pressure_config()!=plan.pressure_config)):
+                or (full or extended) and (not isinstance(plan,ExtendedPlan if extended else FullRangePlan) or self.pressure_config()!=plan.pressure_config)):
                 raise LiveFault("test_settings_changed")
-            if full:self._parallel_test(plan,evidence).preflight()
+            if full or extended:self._parallel_test(plan,evidence).preflight()
         except Exception as exc:
             self.test_error=str(exc)[:180];self.test_status="failed";self.publish();return False
         self.stop_requested=False;self.operation="hardware_test";self.test_status="running"
         self.test_shutdown="in_progress";self.test_error=""
-        self.test_details={"plan":plan.metadata(),"variant":"full_range_characterization" if full else "dynamic_cascade" if dynamic else "parallel_comparison"}
+        self.test_details={"plan":plan.status_metadata() if extended else plan.metadata(),"variant":"extended_dynamic_cascade" if extended else "full_range_characterization" if full else "dynamic_cascade" if dynamic else "parallel_comparison"}
         self.test_details.update({"completed_full_steps":0,"total_full_steps":sum(2*len(x) for x in plan.up_levels)} if full else {"completed_cycles":0,"total_cycles":len(LEADS)} if dynamic else
             {"completed_combinations":0,"total_combinations":len(COMBINATIONS)})
         self.task=self.m.hass.async_create_task(self._run_parallel_test(plan,evidence),
@@ -453,8 +456,8 @@ class LiveController:
         return True
 
     async def _run_parallel_test(self,plan,evidence):
-        dynamic=isinstance(plan,DynamicPlan);full=isinstance(plan,FullRangePlan)
-        start_event,point_event,result_event=(FULL_START,FULL_POINT,FULL_RESULT) if full else (CASCADE_LIVE_START,CASCADE_LIVE_POINT,CASCADE_LIVE_RESULT) if dynamic else (PARALLEL_START,PARALLEL_POINT,PARALLEL_RESULT)
+        dynamic=isinstance(plan,DynamicPlan);full=isinstance(plan,FullRangePlan);extended=isinstance(plan,ExtendedPlan)
+        start_event,point_event,result_event=(EXTENDED_START,EXTENDED_POINT,EXTENDED_RESULT) if extended else (FULL_START,FULL_POINT,FULL_RESULT) if full else (CASCADE_LIVE_START,CASCADE_LIVE_POINT,CASCADE_LIVE_RESULT) if dynamic else (PARALLEL_START,PARALLEL_POINT,PARALLEL_RESULT)
         steps=(0,) if full else range(len(LEADS)) if dynamic else COMBINATIONS
         run_id=str(uuid.uuid4())
         self.test_details["run_id"]=run_id
@@ -496,7 +499,7 @@ class LiveController:
             _LOGGER.warning("Parallel test stopped: %s",reason)
         except Exception as exc:
             reason=str(exc)[:180];fault={"code":"unexpected_error","type":type(exc).__name__}
-            if owned and full:self.announce_alarm(reason,fault,run_id)
+            if owned and (full or extended):self.announce_alarm(reason,fault,run_id)
             _LOGGER.exception("Parallel test failed")
         finally:
             if owned and experiment is not None:
@@ -511,8 +514,8 @@ class LiveController:
                 if experiment.io.dropped:
                     status="failed";reason=(reason+"; " if reason else "")+"test_recording_failed"
                 comparison=experiment.comparison()
-                if full and status=="completed" and not comparison["coverage_passed"]:
-                    status="failed";reason="full_range_coverage_incomplete"
+                if (full or extended) and status=="completed" and not comparison["coverage_passed"]:
+                    status="failed";reason="extended_range_coverage_incomplete" if extended else "full_range_coverage_incomplete"
                 if started:
                     try:
                         await self.m._db(self.m.db.observer_event,time.time(),result_event,
@@ -536,7 +539,7 @@ class LiveController:
                     self.marker={"run_id":run_id,"mapping":self.fingerprint,"state":"latched","reason":"guard_io_error"}
                     _LOGGER.exception("Parallel test ownership finalization failed")
                 self.test_shutdown="confirmed" if off_confirmed else "unconfirmed"
-                self.test_details.update(experiment.io.energy(),comparison={k:v for k,v in comparison.items() if k!="points"} if full else comparison,shutdown=dict(experiment.runner.shutdown_result))
+                self.test_details.update(experiment.io.energy(),comparison={k:v for k,v in comparison.items() if k!="points"} if (full or extended) else comparison,shutdown=dict(experiment.runner.shutdown_result))
                 if full:self.test_details["completed_full_steps"]=len(experiment.completed_steps)
                 else:self.test_details["completed_cycles" if dynamic else "completed_combinations"]=len(experiment.points)
             else:
@@ -547,7 +550,7 @@ class LiveController:
                     self.guard_ok=False
             self.test_status=status;self.test_error=reason
             self.test_details.update(fault_details=fault,combination=None,cycle=None)
-            if owned and (status=="failed" and (full or fault.get("code") in ("pressure_high","invalid_pressure_data","pressure_configuration_changed","invalid_pressure_options")) or not off_confirmed):
+            if owned and (status=="failed" and (full or extended or fault.get("code") in ("pressure_high","invalid_pressure_data","pressure_configuration_changed","invalid_pressure_options")) or not off_confirmed):
                 await self.raise_alarm(reason,fault,run_id)
             self.publish()
         if cancelled:

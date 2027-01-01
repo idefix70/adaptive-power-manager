@@ -700,6 +700,12 @@
       "hardware_pv_full_range_start": {
         "name": "Start full-range hardware characterization (all three phases)"
       },
+      "hardware_pv_extended_arm": {
+        "name": "Arm extended dynamic cascade test for 60 s (no start)"
+      },
+      "hardware_pv_extended_start": {
+        "name": "Start extended dynamic cascade test (all phases)"
+      },
       "live_alarm_ack": {
         "name": "Acknowledge PV alarm after inspection"
       }

@@ -45,7 +45,7 @@ class FullRangePlan:
 
 
 def plan_from_case(case,base,profile,pressure_cfg):
-    if (case.budget!=1000. or case.profile!=profile or base.caps!=case.plan.base.caps
+    if (case.budget!=1000. or case.profile!=profile
         or not pressure_cfg.configured or not pressure_cfg.hydraulic_confirmed or not pressure_cfg.full_parallel_confirmed):
         raise LiveFault("full_range_approved_profile_and_pressure_required")
     levels=[]

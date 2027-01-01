@@ -6,7 +6,7 @@ not an assertion that real or virtual heating stopped.
 """
 from collections import deque
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 import math
 import uuid
@@ -49,10 +49,21 @@ def load_shadow_evidence(db,profile,temp_limit,margin,caps):
     if not archive or archive[1][1][2:4]!=(temp_limit,margin):
         raise ValueError("temperature_settings_differ_from_archive")
     low,high=load_cases(db.observer,db.calibration)
-    if (high.profile!=profile or low.profile!=profile or
-            high.plan.base.caps!=tuple(min(caps[p-1],profile.limits[p].max_power_w) for p in PHASES)):
-        raise ValueError("profile_or_caps_differ_from_archive")
-    return high
+    if high.profile!=profile or low.profile!=profile:
+        raise ValueError("profile_differs_from_archive")
+    # Validate the archive under its own original settings, then constrain
+    # the virtual experiment to the CURRENT budget without extending the
+    # proven dynamic support. Higher virtual caps cannot release new levels.
+    levels=[];upper=[]
+    for p in PHASES:
+        g=high.evidence.phases[p-1];v=profile.limits[p].max_voltage_v
+        budget=min(caps[p-1],profile.limits[p].max_power_w)
+        x=min(high.plan.levels[p-1],high.evidence.clamp(p,g.level(budget,v)))
+        if x<=0:raise ValueError("current_virtual_cap_below_supported_range")
+        levels.append(x);upper.append(g.upper(x,v))
+    if tuple(levels)==high.plan.levels:return high
+    constrained=replace(high.plan,parallel=replace(high.plan.parallel,levels=tuple(levels)),upper_w=tuple(upper))
+    return replace(high,plan=constrained)
 
 
 class Leg:
