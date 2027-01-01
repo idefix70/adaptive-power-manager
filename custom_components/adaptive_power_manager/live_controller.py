@@ -17,6 +17,8 @@ from .measurement import MeasurementTiming
 from .hardware_pv_test import (HardwarePVTest,prepare_test,START_EVENT as TEST_START_EVENT,
                               PHASE_EVENT as TEST_PHASE_EVENT,RESULT_EVENT as TEST_RESULT_EVENT)
 from .grid_source import read_grid
+from .hardware_pv_parallel import (ParallelPlan,ParallelTest,COMBINATIONS,
+    START_EVENT as PARALLEL_START,POINT_EVENT as PARALLEL_POINT,RESULT_EVENT as PARALLEL_RESULT)
 from .hardware_pv_model import load_evidence,phase_metrics,summarize
 from .hardware_pv_adaptive import load_adaptive_evidence,variant_name,adaptive_phase_metrics,adaptive_summary,compare_adaptive_pair
 
@@ -98,7 +100,7 @@ class LiveController:
         if self.busy and self.operation=="hardware_test":
             return self.test_status
         if self.armed_until>time.monotonic():
-            return "armed" if self.armed_mode=="hardware_test" else "locked"
+            return "armed" if self.armed_mode in ("hardware_test","parallel_test") else "locked"
         if self.test_status in ("completed","aborted","failed"):
             return self.test_status
         return "ready"
@@ -284,8 +286,159 @@ class LiveController:
         return True
 
     def test_abort(self):
-        if self.test_preparing or (self.operation=="hardware_test" and self.busy) or self.armed_mode=="hardware_test":
+        if self.test_preparing or (self.operation=="hardware_test" and self.busy) or self.armed_mode in ("hardware_test","parallel_test"):
             self.abort()
+
+    def _parallel_test(self,plan,evidence):
+        def settings_ok():
+            try:
+                return prepare_test(self.m,self.profile,"variable_steps","adaptive_750")==plan.base
+            except Exception:
+                return False
+        def grid(wall):
+            return read_grid(self.m.hass,plan.base.config,wall,self.m.boot_wall)
+        def progress(data):
+            self.test_details.update(data)
+            self.publish()
+        return ParallelTest(self.runner(),plan,grid,settings_ok,progress,evidence)
+
+    async def test_arm_parallel(self):
+        if not self._test_available():
+            return False
+        self.armed_until=0;self.armed_mode=None;self.test_plan=None;self.test_evidence=None
+        self.test_preparing=True;self.stop_requested=False
+        try:
+            base=prepare_test(self.m,self.profile,"variable_steps","adaptive_750")
+            evidence=await self.m._db(load_adaptive_evidence,self.m.db,base,self.profile,self.m.limit,self.m.margin)
+            if (self.stop_requested or not self._test_available(allow_preparing=True) or
+                    prepare_test(self.m,self.profile,"variable_steps","adaptive_750")!=base):
+                raise LiveFault("test_preparation_cancelled_or_changed")
+            plan=ParallelPlan.from_evidence(base,self.profile,evidence)
+            self._parallel_test(plan,evidence).preflight()
+            self.test_plan=plan;self.test_evidence=evidence
+            self.armed_mode="parallel_test";self.armed_until=time.monotonic()+ARM_SECONDS
+            self.test_status="ready";self.test_shutdown="idle";self.test_error=""
+            self.test_details={"plan":plan.metadata(),"variant":"parallel_comparison"}
+            return True
+        except Exception as exc:
+            self.test_status="failed";self.test_error=str(exc)[:180]
+            self.test_details={"variant":"parallel_comparison","fault_details":getattr(exc,"diagnostic",{})}
+            return False
+        finally:
+            self.test_preparing=False
+            self.publish()
+
+    def test_start_parallel(self):
+        if (not self._test_available() or self.armed_mode!="parallel_test"
+                or self.armed_until<=time.monotonic() or self.test_plan is None):
+            return False
+        plan,evidence=self.test_plan,self.test_evidence
+        self.armed_until=0;self.armed_mode=None;self.test_plan=None;self.test_evidence=None
+        try:
+            if prepare_test(self.m,self.profile,"variable_steps","adaptive_750")!=plan.base:
+                raise LiveFault("test_settings_changed")
+        except Exception as exc:
+            self.test_error=str(exc)[:180];self.test_status="failed";self.publish();return False
+        self.stop_requested=False;self.operation="hardware_test";self.test_status="running"
+        self.test_shutdown="in_progress";self.test_error=""
+        self.test_details={"plan":plan.metadata(),"variant":"parallel_comparison",
+            "completed_combinations":0,"total_combinations":len(COMBINATIONS)}
+        self.task=self.m.hass.async_create_task(self._run_parallel_test(plan,evidence),
+            name=f"{DOMAIN} supervised parallel comparison")
+        self.publish()
+        return True
+
+    async def _run_parallel_test(self,plan,evidence):
+        run_id=str(uuid.uuid4())
+        self.test_details["run_id"]=run_id
+        experiment=None;owned=False;started=False;cancelled=False
+        status="failed";reason="";fault={};off_confirmed=False
+        try:
+            experiment=self._parallel_test(plan,evidence)
+            experiment.preflight()
+            await self.m._db(self.guard.reserve,run_id,self.fingerprint)
+            owned=True
+            self.marker={"run_id":run_id,"mapping":self.fingerprint,"state":"active","reason":""}
+            await self.m._db(self.m.db.observer_event,time.time(),PARALLEL_START,
+                {"version":VERSION,"run_id":run_id,"plan":plan.metadata(),"model":evidence.metadata(),
+                 "profile":self.profile.metadata(),"temperature_limit_c":self.m.limit,
+                 "temperature_margin_c":self.m.margin,"eligible_for_live_control":False,
+                 "eligible_for_live_curve":False})
+            started=True
+            experiment.preflight()
+            await experiment.zero()
+            for combo in COMBINATIONS:
+                experiment._clock()
+                experiment.authorize()
+                self.test_details["combination"]=combo
+                self.publish()
+                result=await experiment.point(combo)
+                await self.m._db(self.m.db.observer_event,time.time(),PARALLEL_POINT,
+                    {"run_id":run_id,"point":result,"energy":experiment.io.energy(),
+                     "raw":experiment.io.rows,"commands":experiment.io.commands,
+                     "shutdown":dict(experiment.runner.shutdown_result),
+                     "eligible_for_live_control":False,"eligible_for_live_curve":False})
+                experiment.io.rows=[];experiment.io.commands=[]
+            experiment._clock()
+            status="completed"
+        except asyncio.CancelledError:
+            status="aborted";reason="cancelled";cancelled=True
+        except LiveFault as exc:
+            status="aborted" if exc.code=="manual_abort" else "failed"
+            reason=str(exc);fault={"code":exc.code,**exc.diagnostic}
+            _LOGGER.warning("Parallel test stopped: %s",reason)
+        except Exception as exc:
+            reason=str(exc)[:180];fault={"code":"unexpected_error","type":type(exc).__name__}
+            _LOGGER.exception("Parallel test failed")
+        finally:
+            if owned and experiment is not None:
+                try:
+                    off_confirmed=await experiment.shutdown()
+                except BaseException:
+                    experiment.runner.shutdown_result={"status":"unconfirmed","reason":"cleanup_interrupted"}
+                    _LOGGER.critical("Parallel shutdown interrupted; independent protection/manual shutdown required")
+                if not off_confirmed:
+                    status="failed";reason=(reason+"; " if reason else "")+"LIVE SHUTDOWN UNCONFIRMED"
+                    _LOGGER.critical("Parallel zero unconfirmed; independent protection/manual shutdown required")
+                if experiment.io.dropped:
+                    status="failed";reason=(reason+"; " if reason else "")+"test_recording_failed"
+                comparison=experiment.comparison()
+                if started:
+                    try:
+                        await self.m._db(self.m.db.observer_event,time.time(),PARALLEL_RESULT,
+                            {"run_id":run_id,"status":status,"reason":reason,"fault_details":fault,
+                             "plan":plan.metadata(),"comparison":comparison,"energy":experiment.io.energy(),
+                             "shutdown":dict(experiment.runner.shutdown_result),"raw":experiment.io.rows,
+                             "commands":experiment.io.commands,"eligible_for_live_control":False,
+                             "eligible_for_live_curve":False})
+                    except Exception:
+                        status="failed";reason="Parallel test database finalization failed"
+                        _LOGGER.exception("Parallel test finalization failed")
+                try:
+                    if off_confirmed and started and status in ("completed","aborted") and not cancelled:
+                        await self.m._db(self.guard.release,run_id,self.fingerprint)
+                        self.marker=None
+                    else:
+                        await self.m._db(self.guard.latch,run_id,reason or "manual_inspection_required")
+                        self.marker={"run_id":run_id,"mapping":self.fingerprint,"state":"latched","reason":reason}
+                except Exception:
+                    self.guard_ok=False;status="failed";reason="Persistent guard error; manual inspection required"
+                    self.marker={"run_id":run_id,"mapping":self.fingerprint,"state":"latched","reason":"guard_io_error"}
+                    _LOGGER.exception("Parallel test ownership finalization failed")
+                self.test_shutdown="confirmed" if off_confirmed else "unconfirmed"
+                self.test_details.update(experiment.io.energy(),completed_combinations=len(experiment.points),
+                    comparison=comparison,shutdown=dict(experiment.runner.shutdown_result))
+            else:
+                self.test_shutdown="idle"
+                try:
+                    self.marker=await self.m._db(self.guard.get)
+                except Exception:
+                    self.guard_ok=False
+            self.test_status=status;self.test_error=reason
+            self.test_details.update(fault_details=fault,combination=None)
+            self.publish()
+        if cancelled:
+            raise asyncio.CancelledError
 
     @staticmethod
     def _compact_test_comparison(comparison):

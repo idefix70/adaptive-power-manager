@@ -11,6 +11,7 @@ MAX_VECTOR_GAP=3.5
 
 @dataclass
 class MeterFreezeMonitor:
+    minimum_seconds: float=MIN_SECONDS
     values: tuple | None=None
     stamps: tuple | None=None
     first_mono: float | None=None
@@ -80,7 +81,7 @@ class MeterFreezeMonitor:
         self.vectors+=1
         if self.status!="suspected":
             self.status="monitoring"
-            if self.vectors>=MIN_VECTORS and mono-self.first_mono>=MIN_SECONDS:
+            if self.vectors>=MIN_VECTORS and mono-self.first_mono>=self.minimum_seconds:
                 self.status="suspected"
                 self.incidents+=1
                 self.last_incident=self._details(wall,mono,"unchanged_with_new_reports")
@@ -90,7 +91,7 @@ class MeterFreezeMonitor:
     def data(self):
         # No one-second attributes in Home Assistant's recorder.
         return {"status":self.status,"suspected_incidents_session":self.incidents,
-                "last_incident":self.last_incident,"minimum_duration_s":MIN_SECONDS,
+                "last_incident":self.last_incident,"minimum_duration_s":self.minimum_seconds,
                 "minimum_advancing_vectors":MIN_VECTORS,"channels":KEYS,
                 "diagnostic_only":True,"eligible_for_live_control":False,
                 "not_proof_of_frozen_meter":True}

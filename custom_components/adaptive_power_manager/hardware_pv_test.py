@@ -20,6 +20,7 @@ from .live_runner import LiveFault, COMMAND_WAIT, FEEDBACK_WAIT, OFF_ATTEMPTS, O
 from .response_policy import FeedbackPolicy, nominal_watts, shortened_age_limit
 from .strategy_optimization import Trend
 from .virtual_feedback import nominal_power
+from .meter_freeze import MeterFreezeMonitor
 
 START_EVENT="hardware_pv_test_started"
 PHASE_EVENT="hardware_pv_test_phase"
@@ -27,6 +28,7 @@ RESULT_EVENT="hardware_pv_test_result"
 ENERGY_LIMIT_WH=10000.
 MAX_TEST_SECONDS=900.
 MAX_RECORDS=2400
+ACTIVE_FREEZE_SECONDS=60.
 # Fictional requested surplus relative to each phase's configured model
 # cap. A deliberate zero interval precedes/follows each phase; no concurrent
 # active phases in this first experiment.
@@ -244,6 +246,7 @@ class HardwarePVTest:
         self.transitions=[]
         self.phase_start=None
         self.not_before_wall=None
+        self.active_freeze=MeterFreezeMonitor(minimum_seconds=ACTIVE_FREEZE_SECONDS)
 
     def _clock(self):
         elapsed=self.runner._clock()
@@ -291,9 +294,18 @@ class HardwarePVTest:
     def _target(self,value):
         return Target(self.phase,value,"hardware_test") if value else None
 
+    def _freeze_guard(self,r,wall):
+        if self.level>0 or self.pending is not None:
+            self.active_freeze.process(r,wall,self.io.mono())
+            if self.active_freeze.status=="suspected":
+                raise LiveFault("meter_group_unchanged_60s",diagnostic=self.active_freeze.last_incident)
+        else:
+            self.active_freeze=MeterFreezeMonitor(minimum_seconds=ACTIVE_FREEZE_SECONDS)
+
     def _guard(self,r,wall):
         if self.pending is None:
             self.runner._guard(r,self._target(self.level),confirmed=True)
+            self._freeze_guard(r,wall)
             return
         prev,new,ack,deadline=self.pending
         self.runner._guard(r,self._target(max(prev,new)),confirmed=False)
@@ -310,6 +322,7 @@ class HardwarePVTest:
             self.pending=None
         elif self.io.mono()>=deadline:
             raise LiveFault("feedback_timeout",f"L{self.phase}")
+        self._freeze_guard(r,wall)
 
     def _levels(self,value):
         return tuple(value if p==self.phase else 0. for p in PHASES)
@@ -323,6 +336,7 @@ class HardwarePVTest:
             raise LiveFault("shutdown_unconfirmed",self.runner.shutdown_result.get("reason") or "")
         self.level=0.
         self.pending=None
+        self.active_freeze=MeterFreezeMonitor(minimum_seconds=ACTIVE_FREEZE_SECONDS)
         self.model_ack=None
         self.confirmation_lags.clear()
         self.last_direction="up"

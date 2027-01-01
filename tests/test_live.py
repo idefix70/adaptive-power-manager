@@ -316,6 +316,53 @@ class LiveControllerTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(not r["eligible_for_live_control"] and not r["eligible_for_live_curve"] for r in results))
             self.assertEqual(results[0]["model"],results[1]["model"])
 
+    async def test_parallel_separate_arm_and_persisted_points(self):
+        from unittest.mock import patch
+        from test_hardware_pv_adaptive import fixture_adaptive
+        io=self.enable_hardware_test();c=self.manager.live
+        original=io.command
+        async def owned(p,v):
+            if v>0:
+                self.assertEqual(c.guard.get()["state"],"active")
+            await original(p,v)
+        io.command=owned
+        with patch("adaptive_power_manager.live_controller.load_adaptive_evidence",return_value=fixture_adaptive()):
+            self.assertFalse(c.test_start_parallel())
+            self.assertTrue(await c.test_arm_parallel(),c.test_error)
+            self.assertFalse(io.commands)
+            self.assertFalse(c.start())
+            self.assertFalse(c.test_start())
+            self.assertTrue(c.test_start_parallel())
+            self.assertFalse(c.test_start_parallel())
+            await c.task
+            self.assertEqual(c.test_status,"completed",c.test_error)
+            self.assertEqual(c.test_details["completed_combinations"],7)
+            self.assertEqual(c.test_shutdown,"confirmed")
+            self.assertIsNone(c.guard.get())
+            self.assertFalse(any(io.levels.values()))
+        with sqlite3.connect(self.manager.db.observer) as db:
+            rows=[(k,json.loads(v)) for k,v in db.execute("select event_type,details_json from observer_runs "
+                    "where event_type like 'hardware_parallel_test_%' order by id")]
+            self.assertEqual([k for k,v in rows],["hardware_parallel_test_started"]+
+                ["hardware_parallel_test_point"]*7+["hardware_parallel_test_result"])
+            self.assertTrue(all(not v["eligible_for_live_control"] and not v["eligible_for_live_curve"] for k,v in rows))
+
+    async def test_parallel_fault_latches_and_blocks_restart(self):
+        from unittest.mock import patch
+        from test_hardware_pv_adaptive import fixture_adaptive
+        io=self.enable_hardware_test("overload");c=self.manager.live
+        with patch("adaptive_power_manager.live_controller.load_adaptive_evidence",return_value=fixture_adaptive()):
+            self.assertTrue(await c.test_arm_parallel(),c.test_error)
+            self.assertTrue(c.test_start_parallel())
+            await c.task
+            self.assertEqual(c.test_status,"failed")
+            self.assertIn("electrical_limit",c.test_error)
+            self.assertEqual(c.test_shutdown,"confirmed")
+            self.assertEqual(c.guard.get()["state"],"latched")
+            self.assertFalse(await c.test_arm_parallel())
+            self.assertFalse(c.test_arm())
+            self.assertFalse(c.test_start_parallel())
+
     async def test_hardware_test_separate_authorization_owned_and_logged(self):
         io=self.enable_hardware_test()
         c=self.manager.live

@@ -648,6 +648,12 @@
       },
       "hardware_cascade_start": {
         "name": "Simulate PV cascade with measured data (1–3 heaters)"
+      },
+      "hardware_pv_parallel_arm": {
+        "name": "Arm parallel test for 60 s (parallel and protection confirmed; no start)"
+      },
+      "hardware_pv_parallel_start": {
+        "name": "Start parallel test (1, 2 and 3 heaters)"
       }
     }
   },

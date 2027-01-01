@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.26 – Separately armed supervised parallel comparison
+- Compare seven single/pair/triple fixed-setpoint combinations, bounded by the existing measured-support model at a 750 W per-phase planning budget, serialized positive commands and real post-acknowledgement feedback. Preserve all electrical/thermal checks, existing ownership and all-phase measured-zero shutdown. Separate archive events; no production curve or automatic PV control.
+- Additional exact whole-meter repeat abort only after 60 seconds of advancing complete unchanged reports during supervised PV hardware tests; existing passive 15-second warning and earlier independent guard conditions remain unchanged.
+
 ## 0.3.25 – Offline measured-response rotating cascade
 - Compare separately validated single-phase response models for adaptive 750/1000 W across fictional 1/2/3-heater cascade, day, clouds and household load profiles. Respect shared measured support, archived caps/reserve and reported-data pacing; no simultaneous unconfirmed increases.
 - Use recorded grid cadence when available and archived WP reporting periods; perturb report timings and hypothetical voltage, and model communication loss. Log occupancy, per-phase energy and rotations. All parallel operation is explicitly unvalidated; no hardware commands, curve publication or live safety change.
