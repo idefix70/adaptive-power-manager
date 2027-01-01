@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.25 – Offline measured-response rotating cascade
+- Compare separately validated single-phase response models for adaptive 750/1000 W across fictional 1/2/3-heater cascade, day, clouds and household load profiles. Respect shared measured support, archived caps/reserve and reported-data pacing; no simultaneous unconfirmed increases.
+- Use recorded grid cadence when available and archived WP reporting periods; perturb report timings and hypothetical voltage, and model communication loss. Log occupancy, per-phase energy and rotations. All parallel operation is explicitly unvalidated; no hardware commands, curve publication or live safety change.
+
 ## 0.3.24 – Passive meter repeat diagnostic and offline reduction comparison
 - Flag exact simultaneous WP/AP/VP group repetition with advancing reports; journal suspicion, value change and interrupted evidence. Passive during idle and tests; no safety or control meaning.
 - Cross both archived adaptive strategies and completed report clocks with three modeled reduction policies, sensitivity and report loss; unchanged rise pacing floor, no future grid reports in controller decisions. No auto selection, device calls, curve changes or live limit changes.

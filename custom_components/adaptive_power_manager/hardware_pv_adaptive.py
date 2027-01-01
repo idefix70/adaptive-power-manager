@@ -189,7 +189,7 @@ def compare_adaptive_pair(db,plan,profile,temp_limit,margin,evidence,run_id,curr
                 if not match:
                     continue
                 sid,start=match[0],json.loads(match[1])
-                if (not _test_only(start) or start["version"] not in ("0.3.23","0.3.24") or start["variant"]!=d["variant"]
+                if (not _test_only(start) or start["version"] not in ("0.3.23","0.3.24","0.3.25") or start["variant"]!=d["variant"]
                         or start["plan"]!=d["plan"] or start["model"]!=wanted_model
                         or start["profile"]!=profile.metadata() or start["temperature_limit_c"]!=temp_limit
                         or start["temperature_margin_c"]!=margin):

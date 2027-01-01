@@ -782,6 +782,22 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with sqlite3.connect(self.manager.db.calibration) as con:
             self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
 
+    async def test_hardware_cascade_background_is_read_only(self):
+        from adaptive_power_manager.hardware_pv_cascade import EVENT
+        before=self.manager.live.data().copy()
+        self.assertTrue(self.manager.start_grid_search("hardware_cascade"))
+        self.assertFalse(self.manager.start_grid_search("hardware_cascade"))
+        self.assertTrue(await self.manager._grid_search_task)
+        out=self.manager.data["drift_analysis"]["hardware_cascade"]
+        self.assertEqual(out["status"],"no_data")
+        self.assertEqual(self.manager.live.data(),before)
+        with sqlite3.connect(self.manager.db.observer) as con:
+            d=json.loads(con.execute("select details_json from observer_runs where event_type=?",(EVENT,)).fetchone()[0])
+            self.assertTrue(d["no_hardware_commands"])
+            self.assertFalse(d["eligible_for_live_control"] or d["eligible_for_live_curve"])
+        with sqlite3.connect(self.manager.db.calibration) as con:
+            self.assertEqual(con.execute("select count(*) from current_live_curve").fetchone()[0],0)
+
     async def test_hardware_reductions_background_is_read_only(self):
         from adaptive_power_manager.hardware_pv_reductions import EVENT
         before=self.manager.live.data().copy()
@@ -1217,7 +1233,7 @@ class PackageTests(unittest.TestCase):
         for lang in ("de","en"):
             trans=json.loads((root/"translations"/f"{lang}.json").read_text())
             self.assertEqual(set(trans["config"]["step"]),{"user","phase2","phase3","context","reconfigure","live_setup"})
-            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","response_quality_start","economics_start","hardware_dynamics_start","hardware_response_start","hardware_reductions_start","hardware_pv_test_arm","hardware_pv_test_measured_arm","hardware_pv_test_variable_arm","hardware_pv_test_adaptive_750_arm","hardware_pv_test_adaptive_1000_arm","hardware_pv_test_start","hardware_pv_test_abort","live_arm","live_start","live_abort","live_recover"})
+            self.assertEqual(set(trans["entity"]["button"]),{"simulation_start","simulation_abort","simulation_overtemperature","simulation_communication_loss","drift_history_start","drift_model_simulate","virtual_feedback_start","virtual_cascade_start","grid_history_start","grid_search_start","optimization_start","closed_loop_start","response_quality_start","economics_start","hardware_dynamics_start","hardware_response_start","hardware_reductions_start","hardware_cascade_start","hardware_pv_test_arm","hardware_pv_test_measured_arm","hardware_pv_test_variable_arm","hardware_pv_test_adaptive_750_arm","hardware_pv_test_adaptive_1000_arm","hardware_pv_test_start","hardware_pv_test_abort","live_arm","live_start","live_abort","live_recover"})
             self.assertIn("shadow_cascade",trans["entity"]["sensor"])
             self.assertIn("shadow_capture_fast",trans["entity"]["sensor"])
             self.assertIn("virtual_cascade",trans["entity"]["sensor"])
@@ -1230,6 +1246,7 @@ class PackageTests(unittest.TestCase):
             self.assertIn("hardware_dynamics",trans["entity"]["sensor"])
             self.assertIn("hardware_response",trans["entity"]["sensor"])
             self.assertIn("hardware_reductions",trans["entity"]["sensor"])
+            self.assertIn("hardware_cascade",trans["entity"]["sensor"])
             self.assertIn("meter_freeze",trans["entity"]["sensor"])
             self.assertTrue({"economic_import_eur_kwh","economic_export_eur_kwh"}<=set(trans["options"]["step"]["init"]["data"]))
             self.assertIn("grid_report_cadence",trans["entity"]["sensor"])
