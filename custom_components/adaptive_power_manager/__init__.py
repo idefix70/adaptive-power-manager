@@ -3,7 +3,7 @@ from homeassistant.const import Platform
 from homeassistant.exceptions import ConfigEntryNotReady
 from .manager import Manager
 
-PLATFORMS=(Platform.SENSOR,Platform.BUTTON)
+PLATFORMS=(Platform.SENSOR,Platform.BUTTON,Platform.BINARY_SENSOR)
 
 async def async_setup_entry(hass,entry) -> bool:
     manager=Manager(hass,entry)

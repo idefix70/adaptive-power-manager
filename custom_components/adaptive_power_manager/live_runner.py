@@ -29,12 +29,15 @@ class LiveFault(Exception):
 
 class HALiveIO:
     """Only HA number entities explicitly mapped as SLP may be commanded."""
-    def __init__(self,hass,mapping,boot_wall,thermal_age):
+    def __init__(self,hass,mapping,boot_wall,thermal_age,pressure_guard=None,stop_requested=None):
         self.hass=hass
         self.mapping=dict(mapping)
         self.boot_wall=boot_wall
         self.thermal_age=thermal_age
         self.ambiguous_nonzero=False
+        self.pressure_guard=pressure_guard
+        self.stop_requested=stop_requested
+        self.last_pressure=None
 
     def wall(self):
         return time.time()
@@ -56,6 +59,11 @@ class HALiveIO:
                 ts.timestamp() if ts else None,wall,self.boot_wall,
                 temperature_max_age=self.thermal_age)
         return wall,result
+
+    def check_pressure(self):
+        if self.pressure_guard is not None:
+            self.last_pressure=self.pressure_guard()
+        return self.last_pressure
 
     def validate_commands(self):
         ids=[self.mapping.get(f"slp{p}") for p in PHASES]
@@ -84,6 +92,9 @@ class HALiveIO:
         entity=self.mapping.get(f"slp{p}")
         if not isinstance(entity,str) or not entity.startswith("number."):
             raise LiveFault("invalid_actuator_mapping",f"L{p}")
+        if value!=0:
+            if self.stop_requested is not None and self.stop_requested():raise LiveFault("manual_abort")
+            self.check_pressure()
         # A failed/timeout nonzero service call is ambiguous: a delayed write
         # may still reach hardware. Never claim a confirmed final shutdown in
         # this run in that case, even if subsequent telemetry appears zero.
@@ -115,6 +126,8 @@ class LiveRunner:
             raise LiveFault("clock_changed")
         if self.stop_requested():
             raise LiveFault("manual_abort")
+        check=getattr(self.io,"check_pressure",None)
+        if check is not None:check()
         if elapsed>=self.profile.max_run_minutes*60:
             raise LiveFault("run_timeout")
         return elapsed

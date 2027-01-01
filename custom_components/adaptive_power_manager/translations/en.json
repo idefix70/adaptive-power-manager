@@ -693,14 +693,28 @@
       },
       "hardware_pv_cascade_live_start": {
         "name": "Start dynamic cascade test (all phases)"
+      },
+      "hardware_pv_full_range_arm": {
+        "name": "Authorize full-range hardware characterization for 60 s (no start)"
+      },
+      "hardware_pv_full_range_start": {
+        "name": "Start full-range hardware characterization (all three phases)"
+      },
+      "live_alarm_ack": {
+        "name": "Acknowledge PV alarm after inspection"
+      }
+    },
+    "binary_sensor": {
+      "live_alarm": {
+        "name": "PV automatic control – alarm"
       }
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Virtual PV cascade control",
-        "description": "Simulation only. Maximum powers are model assumptions, not verified hardware limits. Verify the grid export sign. Live configuration is not changed. Shadow mode requires a number helper (input_number) with unit W. Its reserve is subtracted at each calculation. Optionally select a separate import sensor; both must report nonnegative magnitudes in W or kW.",
+        "title": "PV shadow mode and pressure monitoring",
+        "description": "Simulation only. Maximum powers are model assumptions, not verified hardware limits. Verify the grid export sign. Live configuration is not changed. Shadow mode requires a number helper (input_number) with unit W. Its reserve is subtracted at each calculation. Optionally select a separate import sensor; both must report nonnegative magnitudes in W or kW. Pressure monitoring is an additional software check for real tests; it does not change electrical channel mapping or replace independent pressure protection.",
         "data": {
           "shadow_enabled": "Enable PV shadow mode (read-only)",
           "grid_sign": "Sign of grid export",
@@ -717,7 +731,12 @@
           "grid_import_entity": "Separate grid import (W or kW, optional)",
           "history_scan_days": "Automatic PV history search: days",
           "economic_import_eur_kwh": "Grid import price (EUR/kWh)",
-          "economic_export_eur_kwh": "Feed-in tariff (EUR/kWh)"
+          "economic_export_eur_kwh": "Feed-in tariff (EUR/kWh)",
+          "pressure_entity": "Current water pressure (bar)",
+          "pressure_max_entity": "Maximum water pressure (bar)",
+          "pressure_max_age_s": "Maximum age of pressure sensor report (s)",
+          "hydraulic_confirmed": "Independent hydraulic protection including heaters confirmed",
+          "full_parallel_confirmed": "Qualified electrician confirmed simultaneous 100% on all three phases"
         },
         "data_description": {
           "history_hours": "1–24 hours; reads only the selected grid sensor's retained Recorder history.",
@@ -726,7 +745,8 @@
           "grid_import_entity": "For two nonnegative magnitude sensors only: select feed-in above and export positive. Both values checked independently; net export = feed-in minus import.",
           "history_scan_days": "1–10 days, complete hourly windows. Diagnostic replay only; reserve helper remains unchanged.",
           "economic_import_eur_kwh": "Offline economic comparison only. Default 0.33; no control or safety changes.",
-          "economic_export_eur_kwh": "Offline economic comparison only. Default 0.082; no pellet heat cost assumed."
+          "economic_export_eur_kwh": "Offline economic comparison only. Default 0.082; no pellet heat cost assumed.",
+          "pressure_max_entity": "Sensor, number or input number. Sensor reports must be fresh; numbers are persistent settings. Cutoff = maximum minus 0.2 bar."
         }
       }
     },
@@ -736,7 +756,8 @@
       "reserve_required": "Select a number helper for the export reserve.",
       "reserve_missing": "The selected number helper does not exist.",
       "invalid_split_grid": "For split sensors select two distinct entities and use export positive.",
-      "invalid_economic_tariffs": "Tariffs must be finite nonnegative numbers in EUR/kWh (0–10)."
+      "invalid_economic_tariffs": "Tariffs must be finite nonnegative numbers in EUR/kWh (0–10).",
+      "invalid_pressure_options": "Select two distinct valid pressure entities; both protection confirmations are required for full-range testing."
     }
   }
 }

@@ -7,6 +7,7 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 from .live_config import LiveProfile, CONFIRMATIONS, LIMIT_KEYS
+from .pressure import PressureConfig, DEFAULT_PRESSURE_AGE
 from .cascade import ShadowConfig, DEFAULT_CAPS, DEFAULT_ZERO_WAIT_S, DEFAULT_HYSTERESIS_W, MAX_GRID_AGE_S
 from .grid_history import ReplayOptions, MAX_HOURS, MAX_OFFSET_HOURS, MAX_HOLD_S
 from .economic_comparison import Tariffs, DEFAULT_IMPORT_EUR_KWH, DEFAULT_EXPORT_EUR_KWH
@@ -168,8 +169,8 @@ class AdaptivePowerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(step_id="live_setup",data_schema=vol.Schema(schema),errors=errors)
 
 class ShadowOptionsFlow(config_entries.OptionsFlow):
-    """Separate virtual-only options. No reload or changes to the live profile:
-    the manager reads options on its next observer tick.
+    """Shadow options and separate hydraulic data source configuration.
+    The pressure fields do not change the electrical mapping/fingerprint.
     """
     async def async_step_init(self,user_input=None):
         errors={}
@@ -184,6 +185,15 @@ class ShadowOptionsFlow(config_entries.OptionsFlow):
                     raise ValueError("invalid split grid")
                 profile=ShadowConfig.from_options(user_input)
                 ReplayOptions.from_options(user_input)
+                try:
+                    pressure=PressureConfig.from_options(user_input)
+                    if pressure.configured and any(e in set(self.config_entry.data["entities"].values())|{profile.grid_entity,profile.import_entity,profile.reserve_entity} or self.hass.states.get(e) is None for e in (pressure.current_entity,pressure.maximum_entity)):
+                        raise ValueError("invalid pressure entities")
+                    if (pressure.hydraulic_confirmed or pressure.full_parallel_confirmed) and not pressure.configured:
+                        raise ValueError("pressure config required")
+                except (ValueError,TypeError,OverflowError):
+                    errors["base"]="invalid_pressure_options"
+                    raise ValueError("invalid pressure options")
                 try:
                     Tariffs.from_options(user_input)
                 except (ValueError,TypeError) as exc:
@@ -207,6 +217,8 @@ class ShadowOptionsFlow(config_entries.OptionsFlow):
                 data["grid_entity"]=user_input.get("grid_entity") or ""
                 data["reserve_entity"]=user_input.get("reserve_entity") or ""
                 data["grid_import_entity"]=user_input.get("grid_import_entity") or ""
+                data["pressure_entity"]=user_input.get("pressure_entity") or ""
+                data["pressure_max_entity"]=user_input.get("pressure_max_entity") or ""
                 return self.async_create_entry(title="",data=data)
         schema={
             vol.Required("shadow_enabled",default=supplied.get("shadow_enabled",False)):bool,
@@ -240,6 +252,12 @@ class ShadowOptionsFlow(config_entries.OptionsFlow):
         helper=supplied.get("reserve_entity")
         schema[vol.Optional("reserve_entity",default=helper) if helper else vol.Optional("reserve_entity")]=(
             selector.EntitySelector(selector.EntitySelectorConfig(domain="input_number")))
+        for key,domains in (("pressure_entity",["sensor"]),("pressure_max_entity",["sensor","number","input_number"])):
+            entity=supplied.get(key)
+            schema[vol.Optional(key,default=entity) if entity else vol.Optional(key)]=selector.EntitySelector(selector.EntitySelectorConfig(domain=domains))
+        schema[vol.Required("pressure_max_age_s",default=supplied.get("pressure_max_age_s",DEFAULT_PRESSURE_AGE))]=vol.All(vol.Coerce(int),vol.Range(min=1,max=300))
+        for key in ("hydraulic_confirmed","full_parallel_confirmed"):
+            schema[vol.Required(key,default=supplied.get(key,False))]=bool
         for p in PHASES:
             key=f"virtual_cap_w{p}"
             schema[vol.Required(key,default=supplied.get(key,DEFAULT_CAPS[p-1]))]=(

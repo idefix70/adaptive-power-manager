@@ -177,6 +177,7 @@ class RecordingIO:
             row={"wall":wall,"mono":t,"phase":self.phase,**self.context,
                  "actual_grid_net_w":self.grid[0],"actual_grid_reports":self.grid[1],
                  "actual_grid_reason":self.grid[3],"actual_grid_components":self.grid[2],"actual_heater_power_w":value,
+                 "pressure":getattr(self.base,"last_pressure",None),
                  "readings":{k:val(r.get(k)) for k in (*[f"{a}{p}" for p in PHASES for a in REQUIRED_PHASE],"bottom","top")}}
             if len(self.rows)<MAX_RECORDS:
                 self.rows.append(row)

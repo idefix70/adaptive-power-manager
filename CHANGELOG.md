@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.33 – Pressure guard and supervised full-range characterization
+- Select current/maximum water pressure independently of electrical channel mapping. Additional software cutoff is 0.2 bar below configured maximum; validate units, report freshness and configured pressure, preserve zero-only shutdown despite invalid pressure.
+- New explicitly armed full-range staircase uses matched 750/1000 W archives for the previously tested initial anchor, then measures with <=5 percentage-point increments up to 100%, serialized across phases; measured triple hold and reverse reductions. No extrapolation of existing fit; preserve approved hard limits, ownership, zero verification, energy/time budget. Separate test result, not dynamic or production qualification.
+- Add persistent binary fault alarm and manual acknowledgement after verified zero and cleared guard. No real automatic PV controller or automatic full-range permission yet; actual measured evidence must be evaluated next.
+
 ## 0.3.32 – Read-only guarded adaptive real-time shadow
 - Compare conservative restart and guarded adaptive planning on actual valid net-grid and electrical report snapshots while the real heaters are idle. Use matching completed 750/1000 W tier test archives; restrict to the tested upper-tier levels, independently fitted WP response with completed-cycle plateau ratios, no extrapolation.
 - Share causal stability qualification; keep conservative planning on disqualification, serialized virtual changes and the maximum-approved-voltage rise cap. Separate persisted virtual rotation, gap-aware modeled energy comparison and source/qualification/command traces in existing observer DB.

@@ -11,6 +11,7 @@ import uuid
 from .const import VERSION, DOMAIN
 from .calibration import CalibrationPlanner
 from .live_config import LiveProfile
+from .pressure import PressureConfig,inspect_pressure
 from .live_guard import LiveGuard
 from .live_runner import HALiveIO, LiveRunner, LiveFault
 from .measurement import MeasurementTiming
@@ -22,6 +23,8 @@ from .hardware_pv_parallel import (ParallelPlan,ParallelTest,COMBINATIONS,
 from .hardware_pv_cascade_live import (DynamicPlan,DynamicCascadeTest,prepare_dynamic,LEADS,
     START_EVENT as CASCADE_LIVE_START,POINT_EVENT as CASCADE_LIVE_POINT,RESULT_EVENT as CASCADE_LIVE_RESULT)
 from .hardware_pv_model import load_evidence,phase_metrics,summarize
+from .hardware_pv_full_range import (FullRangePlan,FullRangeTest,prepare_full_range,
+    START_EVENT as FULL_START,POINT_EVENT as FULL_POINT,RESULT_EVENT as FULL_RESULT)
 from .hardware_pv_adaptive import load_adaptive_evidence,variant_name,adaptive_phase_metrics,adaptive_summary,compare_adaptive_pair
 
 
@@ -35,6 +38,7 @@ class LiveController:
         self.guard=LiveGuard(manager.hass.config.path(DOMAIN,"live_guard.db"))
         self.marker=None
         self.guard_ok=False
+        self.alarm=None
         self.profile=None
         self.profile_error=None
         try:
@@ -102,7 +106,7 @@ class LiveController:
         if self.busy and self.operation=="hardware_test":
             return self.test_status
         if self.armed_until>time.monotonic():
-            return "armed" if self.armed_mode in ("hardware_test","parallel_test","dynamic_cascade_test") else "locked"
+            return "armed" if self.armed_mode in ("hardware_test","parallel_test","dynamic_cascade_test","full_range_test") else "locked"
         if self.test_status in ("completed","aborted","failed"):
             return self.test_status
         return "ready"
@@ -114,6 +118,7 @@ class LiveController:
                     live_fault_details=self.fault_details,
                     live_measurement_duration=self.measurement_duration,live_settling_duration=self.settling_duration,
                     live_configured=self.profile is not None,live_guard=self.marker,
+                    live_alarm=self.alarm is not None,live_alarm_details=self.alarm or {},
                     hardware_pv_test=self.test_state(),hardware_pv_test_shutdown=self.test_shutdown,
                     hardware_pv_test_error=self.test_error,hardware_pv_test_details=self.test_details,
                     hardware_pv_test_energy=self.test_details.get("measured_heater_energy_wh_estimate"),
@@ -122,9 +127,59 @@ class LiveController:
     def publish(self):
         self.m._publish()
 
+    def pressure_config(self):
+        try:return PressureConfig.from_options(getattr(self.m.entry,"options",{}))
+        except (ValueError,TypeError,OverflowError) as exc:raise LiveFault("invalid_pressure_options") from exc
+
+    def pressure_check(self,expected=None):
+        cfg=self.pressure_config()
+        if expected is not None and cfg!=expected:raise LiveFault("pressure_configuration_changed")
+        details=inspect_pressure(self.m.hass,cfg,time.time(),self.m.boot_wall)
+        if details["status"] not in ("ok","not_configured"):
+            raise LiveFault(details["status"],diagnostic=details)
+        return details
+
     def io(self):
+        try:expected=self.pressure_config()
+        except LiveFault:expected=None
         return HALiveIO(self.m.hass,self.m.mapping,self.m.boot_wall,
-                        self.profile.thermal_max_age_s if self.profile else self.m.temperature_max_age)
+                        self.profile.thermal_max_age_s if self.profile else self.m.temperature_max_age,
+                        pressure_guard=lambda:self.pressure_check(expected),
+                        stop_requested=lambda:self.stop_requested or self.m._closing or self.m._status=="database_error")
+
+    def announce_alarm(self,reason,fault,run_id):
+        # Notify immediately, without delaying the zero-only shutdown with a
+        # storage operation. An outstanding ownership marker also survives a
+        # crash before the alarm can be committed.
+        timestamp=self.alarm.get("timestamp") if self.alarm and self.alarm.get("run_id")==run_id else time.time()
+        self.alarm={"code":fault.get("code","live_shutdown_unconfirmed"),"reason":reason,
+                    "fault_details":fault,"run_id":run_id,"timestamp":timestamp}
+        self.publish()
+
+    async def raise_alarm(self,reason,fault,run_id):
+        self.announce_alarm(reason,fault,run_id)
+        try:await self.m._db(self.guard.set_alarm,self.alarm)
+        except Exception:
+            self.guard_ok=False
+            _LOGGER.exception("Persistent alarm unavailable; live control locked")
+        self.publish()
+
+    async def acknowledge_alarm(self):
+        if not self.alarm or self.busy or self.test_preparing or self.marker or not self.guard_ok or self.sim_busy() or self.m._closing or not self.profile:
+            return False
+        # Quittierung is not rearming or permitting actual commands.
+        try:
+            self.armed_until=0;self.armed_mode=None;self.stop_requested=False
+            if self.alarm.get("code") in ("pressure_high","invalid_pressure_data","pressure_configuration_changed","invalid_pressure_options") and not self.pressure_config().configured:
+                raise LiveFault("pressure_configuration_required")
+            self.runner().preflight()
+            await self.m._db(self.guard.clear_alarm)
+            self.alarm=None
+            self.publish()
+            return True
+        except Exception as exc:
+            self.error=str(exc)[:180];self.publish()
+            return False
 
     def runner(self):
         return LiveRunner(self.io(),self.profile,self.m.limit,self.m.margin,
@@ -137,6 +192,7 @@ class LiveController:
         try:
             await self.m._db(self.guard.initialize)
             self.marker=await self.m._db(self.guard.get)
+            self.alarm=await self.m._db(self.guard.get_alarm)
             self.guard_ok=True
             if self.marker:
                 self.status="interlocked";self.shutdown="unconfirmed"
@@ -147,6 +203,7 @@ class LiveController:
                     self.task=self.m.hass.async_create_task(self._recover(clear=False),name=f"{DOMAIN} interrupted zero")
         except Exception:
             self.guard_ok=False;self.error="Live guard unavailable"
+            self.alarm={"code":"guard_unavailable","reason":self.error,"timestamp":time.time()}
             _LOGGER.exception("Live calibration interlock unavailable")
 
     def arm(self):
@@ -288,13 +345,14 @@ class LiveController:
         return True
 
     def test_abort(self):
-        if self.test_preparing or (self.operation=="hardware_test" and self.busy) or self.armed_mode in ("hardware_test","parallel_test","dynamic_cascade_test"):
+        if self.test_preparing or (self.operation=="hardware_test" and self.busy) or self.armed_mode in ("hardware_test","parallel_test","dynamic_cascade_test","full_range_test"):
             self.abort()
 
     def _parallel_test(self,plan,evidence):
         def settings_ok():
             try:
-                return prepare_test(self.m,self.profile,"variable_steps","adaptive_750")==plan.base
+                return (prepare_test(self.m,self.profile,"variable_steps","adaptive_750")==plan.base
+                    and (not isinstance(plan,FullRangePlan) or self.pressure_config()==plan.pressure_config))
             except Exception:
                 return False
         def grid(wall):
@@ -302,7 +360,7 @@ class LiveController:
         def progress(data):
             self.test_details.update(data)
             self.publish()
-        cls=DynamicCascadeTest if isinstance(plan,DynamicPlan) else ParallelTest
+        cls=FullRangeTest if isinstance(plan,FullRangePlan) else DynamicCascadeTest if isinstance(plan,DynamicPlan) else ParallelTest
         return cls(self.runner(),plan,grid,settings_ok,progress,evidence)
 
     async def test_arm_parallel(self,dynamic_budget=None):
@@ -339,22 +397,55 @@ class LiveController:
             self.test_preparing=False
             self.publish()
 
-    def test_start_parallel(self,dynamic=False):
-        expected="dynamic_cascade_test" if dynamic else "parallel_test"
-        if (not self._test_available() or self.armed_mode!=expected
+    async def test_arm_full(self):
+        if not self._test_available() or self.alarm:return False
+        self.armed_until=0;self.armed_mode=None;self.test_plan=None;self.test_evidence=None
+        self.test_preparing=True;self.stop_requested=False
+        try:
+            pressure=self.pressure_config()
+            if not (pressure.configured and pressure.hydraulic_confirmed and pressure.full_parallel_confirmed):
+                raise LiveFault("full_range_approved_profile_and_pressure_required")
+            self.pressure_check(pressure)
+            base=prepare_test(self.m,self.profile,"variable_steps","adaptive_750")
+            plan,evidence=await self.m._db(prepare_full_range,self.m.db,base,self.profile,
+                                             self.m.limit,self.m.margin,pressure)
+            if (self.stop_requested or not self._test_available(allow_preparing=True) or self.alarm
+                or self.pressure_config()!=pressure or prepare_test(self.m,self.profile,"variable_steps","adaptive_750")!=base):
+                raise LiveFault("test_preparation_cancelled_or_changed")
+            self._parallel_test(plan,evidence).preflight()
+            self.test_plan=plan;self.test_evidence=evidence;self.armed_mode="full_range_test"
+            self.armed_until=time.monotonic()+ARM_SECONDS
+            self.test_status="ready";self.test_shutdown="idle";self.test_error=""
+            self.test_details={"plan":plan.metadata(),"variant":"full_range_characterization"}
+            return True
+        except Exception as exc:
+            self.test_status="failed";self.test_error=str(exc)[:180]
+            self.test_details={"variant":"full_range_characterization","fault_details":getattr(exc,"diagnostic",{})}
+            return False
+        finally:
+            self.test_preparing=False;self.publish()
+
+    def test_start_full(self):
+        return self.test_start_parallel(full=True)
+
+    def test_start_parallel(self,dynamic=False,full=False):
+        expected="full_range_test" if full else "dynamic_cascade_test" if dynamic else "parallel_test"
+        if (not self._test_available() or full and self.alarm or self.armed_mode!=expected
                 or self.armed_until<=time.monotonic() or self.test_plan is None):
             return False
         plan,evidence=self.test_plan,self.test_evidence
         self.armed_until=0;self.armed_mode=None;self.test_plan=None;self.test_evidence=None
         try:
-            if prepare_test(self.m,self.profile,"variable_steps","adaptive_750")!=plan.base:
+            if (prepare_test(self.m,self.profile,"variable_steps","adaptive_750")!=plan.base
+                or full and (not isinstance(plan,FullRangePlan) or self.pressure_config()!=plan.pressure_config)):
                 raise LiveFault("test_settings_changed")
+            if full:self._parallel_test(plan,evidence).preflight()
         except Exception as exc:
             self.test_error=str(exc)[:180];self.test_status="failed";self.publish();return False
         self.stop_requested=False;self.operation="hardware_test";self.test_status="running"
         self.test_shutdown="in_progress";self.test_error=""
-        self.test_details={"plan":plan.metadata(),"variant":"dynamic_cascade" if dynamic else "parallel_comparison"}
-        self.test_details.update({"completed_cycles":0,"total_cycles":len(LEADS)} if dynamic else
+        self.test_details={"plan":plan.metadata(),"variant":"full_range_characterization" if full else "dynamic_cascade" if dynamic else "parallel_comparison"}
+        self.test_details.update({"completed_full_steps":0,"total_full_steps":sum(2*len(x) for x in plan.up_levels)} if full else {"completed_cycles":0,"total_cycles":len(LEADS)} if dynamic else
             {"completed_combinations":0,"total_combinations":len(COMBINATIONS)})
         self.task=self.m.hass.async_create_task(self._run_parallel_test(plan,evidence),
             name=f"{DOMAIN} supervised parallel comparison")
@@ -362,9 +453,9 @@ class LiveController:
         return True
 
     async def _run_parallel_test(self,plan,evidence):
-        dynamic=isinstance(plan,DynamicPlan)
-        start_event,point_event,result_event=(CASCADE_LIVE_START,CASCADE_LIVE_POINT,CASCADE_LIVE_RESULT) if dynamic else (PARALLEL_START,PARALLEL_POINT,PARALLEL_RESULT)
-        steps=range(len(LEADS)) if dynamic else COMBINATIONS
+        dynamic=isinstance(plan,DynamicPlan);full=isinstance(plan,FullRangePlan)
+        start_event,point_event,result_event=(FULL_START,FULL_POINT,FULL_RESULT) if full else (CASCADE_LIVE_START,CASCADE_LIVE_POINT,CASCADE_LIVE_RESULT) if dynamic else (PARALLEL_START,PARALLEL_POINT,PARALLEL_RESULT)
+        steps=(0,) if full else range(len(LEADS)) if dynamic else COMBINATIONS
         run_id=str(uuid.uuid4())
         self.test_details["run_id"]=run_id
         experiment=None;owned=False;started=False;cancelled=False
@@ -405,6 +496,7 @@ class LiveController:
             _LOGGER.warning("Parallel test stopped: %s",reason)
         except Exception as exc:
             reason=str(exc)[:180];fault={"code":"unexpected_error","type":type(exc).__name__}
+            if owned and full:self.announce_alarm(reason,fault,run_id)
             _LOGGER.exception("Parallel test failed")
         finally:
             if owned and experiment is not None:
@@ -419,6 +511,8 @@ class LiveController:
                 if experiment.io.dropped:
                     status="failed";reason=(reason+"; " if reason else "")+"test_recording_failed"
                 comparison=experiment.comparison()
+                if full and status=="completed" and not comparison["coverage_passed"]:
+                    status="failed";reason="full_range_coverage_incomplete"
                 if started:
                     try:
                         await self.m._db(self.m.db.observer_event,time.time(),result_event,
@@ -442,8 +536,9 @@ class LiveController:
                     self.marker={"run_id":run_id,"mapping":self.fingerprint,"state":"latched","reason":"guard_io_error"}
                     _LOGGER.exception("Parallel test ownership finalization failed")
                 self.test_shutdown="confirmed" if off_confirmed else "unconfirmed"
-                self.test_details.update(experiment.io.energy(),comparison=comparison,shutdown=dict(experiment.runner.shutdown_result))
-                self.test_details["completed_cycles" if dynamic else "completed_combinations"]=len(experiment.points)
+                self.test_details.update(experiment.io.energy(),comparison={k:v for k,v in comparison.items() if k!="points"} if full else comparison,shutdown=dict(experiment.runner.shutdown_result))
+                if full:self.test_details["completed_full_steps"]=len(experiment.completed_steps)
+                else:self.test_details["completed_cycles" if dynamic else "completed_combinations"]=len(experiment.points)
             else:
                 self.test_shutdown="idle"
                 try:
@@ -452,6 +547,8 @@ class LiveController:
                     self.guard_ok=False
             self.test_status=status;self.test_error=reason
             self.test_details.update(fault_details=fault,combination=None,cycle=None)
+            if owned and (status=="failed" and (full or fault.get("code") in ("pressure_high","invalid_pressure_data","pressure_configuration_changed","invalid_pressure_options")) or not off_confirmed):
+                await self.raise_alarm(reason,fault,run_id)
             self.publish()
         if cancelled:
             raise asyncio.CancelledError
@@ -613,6 +710,8 @@ class LiveController:
                 self.test_details.update(experiment.io.energy(),completed_phases=list(experiment.completed),
                     shutdown=dict(experiment.runner.shutdown_result),fault_details=fault,
                     requested_pct=0. if off_confirmed else None,phase=None,comparison=self._compact_test_comparison(comparison))
+            if owned and (not off_confirmed or fault.get("code") in ("pressure_high","invalid_pressure_data","pressure_configuration_changed","invalid_pressure_options")):
+                await self.raise_alarm(reason,fault,run_id)
             self.publish()
         if cancelled:
             raise asyncio.CancelledError
@@ -719,6 +818,8 @@ class LiveController:
                     self.guard_ok=False
             self.status=status;self.error=reason;self.quality=quality()
             self.phase=None;self.target=None;self.stage="idle"
+            if owned and (not off_confirmed or (self.fault_details or {}).get("code") in ("pressure_high","invalid_pressure_data","pressure_configuration_changed","invalid_pressure_options")):
+                await self.raise_alarm(reason,self.fault_details or {},run_id)
             self.publish()
         if cancelled:
             raise asyncio.CancelledError

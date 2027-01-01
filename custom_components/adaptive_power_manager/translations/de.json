@@ -693,14 +693,28 @@
       },
       "hardware_pv_cascade_live_start": {
         "name": "Dynamischen Kaskadentest starten (alle Phasen)"
+      },
+      "hardware_pv_full_range_arm": {
+        "name": "Vollbereichsmessfahrt 60 s freigeben (kein Start)"
+      },
+      "hardware_pv_full_range_start": {
+        "name": "Vollbereichsmessfahrt starten (alle drei Phasen)"
+      },
+      "live_alarm_ack": {
+        "name": "PV-Alarm nach Anlagenprüfung quittieren"
+      }
+    },
+    "binary_sensor": {
+      "live_alarm": {
+        "name": "PV-Automatik – Alarm"
       }
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Virtuelle PV-Kaskadenregelung",
-        "description": "Ausschließlich virtuelle Berechnung. Die Maximalleistungen sind Modellannahmen und keine geprüften Hardwaregrenzen. Vorzeichen der Netzeinspeisung anhand des Sensors prüfen. Keine Änderung der Live-Konfiguration. Für den Schattenbetrieb ist ein Zahlen-Helfer (input_number) mit Einheit W erforderlich. Seine Reserve wird bei jeder Berechnung abgezogen. Optional separaten Netzbezug auswählen; beide Sensoren müssen W oder kW als nichtnegative Beträge melden.",
+        "title": "PV-Schattenbetrieb und Drucküberwachung",
+        "description": "Die PV-Schattenberechnung ist ausschließlich virtuell. Die Maximalleistungen sind Modellannahmen und keine geprüften Hardwaregrenzen. Vorzeichen der Netzeinspeisung anhand des Sensors prüfen. Für den Schattenbetrieb ist ein Zahlen-Helfer (input_number) mit Einheit W erforderlich. Seine Reserve wird bei jeder Berechnung abgezogen. Optional separaten Netzbezug auswählen; beide Sensoren müssen W oder kW als nichtnegative Beträge melden. Die Drucküberwachung ist eine zusätzliche Softwareprüfung für reale Messfahrten; sie ändert keine elektrische Kanalzuordnung und ersetzt keinen unabhängigen Überdruckschutz.",
         "data": {
           "shadow_enabled": "PV-Schattenbetrieb aktivieren (nur lesend)",
           "grid_sign": "Vorzeichen der Netzeinspeisung",
@@ -717,7 +731,12 @@
           "grid_import_entity": "Separater Netzbezug (W oder kW, optional)",
           "history_scan_days": "Automatische PV-Historiensuche: Tage",
           "economic_import_eur_kwh": "Strombezugspreis (EUR/kWh)",
-          "economic_export_eur_kwh": "Einspeisevergütung (EUR/kWh)"
+          "economic_export_eur_kwh": "Einspeisevergütung (EUR/kWh)",
+          "pressure_entity": "Aktueller Wasserdruck (bar)",
+          "pressure_max_entity": "Maximaler Wasserdruck (bar)",
+          "pressure_max_age_s": "Maximales Alter der Drucksensormeldung (s)",
+          "hydraulic_confirmed": "Unabhängige hydraulische Absicherung einschließlich Heizstäben bestätigt",
+          "full_parallel_confirmed": "Elektrofachkraft hat 100 % auf allen drei Phasen gleichzeitig freigegeben"
         },
         "data_description": {
           "history_hours": "1–24 Stunden; liest nur die vorhandene Recorder-Historie des ausgewählten Netzsensors.",
@@ -726,7 +745,8 @@
           "grid_import_entity": "Nur bei getrennten nichtnegativen Sensoren: oben Einspeisung auswählen, Vorzeichen Einspeisung +. Beide Werte werden unabhängig geprüft; Netzleistung = Einspeisung minus Bezug.",
           "history_scan_days": "1–10 Tage; vollständige Stundenfenster. Auswertung rein virtuell, keine Änderung des Reserve-Helfers.",
           "economic_import_eur_kwh": "Nur für den virtuellen Wirtschaftlichkeitsvergleich. Standard 0,33; keine Änderung der Regelung oder Schutzgrenzen.",
-          "economic_export_eur_kwh": "Nur für den virtuellen Wirtschaftlichkeitsvergleich. Standard 0,082; keine Pelletkosten unterstellt."
+          "economic_export_eur_kwh": "Nur für den virtuellen Wirtschaftlichkeitsvergleich. Standard 0,082; keine Pelletkosten unterstellt.",
+          "pressure_max_entity": "Sensor, Zahl oder Zahlen-Helfer. Sensorwerte müssen frisch sein; Zahlen sind dauerhafte Einstellungen. Abschaltgrenze = Maximum minus 0,2 bar."
         }
       }
     },
@@ -736,7 +756,8 @@
       "reserve_required": "Bitte einen Zahlen-Helfer für die Überschussreserve auswählen.",
       "reserve_missing": "Der ausgewählte Zahlen-Helfer existiert nicht.",
       "invalid_split_grid": "Bei getrennten Sensoren zwei verschiedene Entitäten auswählen und Vorzeichen Einspeisung + verwenden.",
-      "invalid_economic_tariffs": "Tarife müssen als endliche, nichtnegative Zahlen in EUR/kWh angegeben werden (0–10)."
+      "invalid_economic_tariffs": "Tarife müssen als endliche, nichtnegative Zahlen in EUR/kWh angegeben werden (0–10).",
+      "invalid_pressure_options": "Bitte zwei verschiedene gültige Druckentitäten auswählen; zur Vollbereichsmessfahrt beide Schutzbestätigungen setzen."
     }
   }
 }
