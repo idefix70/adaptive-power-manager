@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.31 – Causal adaptive cascade planning comparison
+- Add two offline hybrid variants: optimized modeled restart plus voltage planning only on fresh advancing paired stable surplus; guarded variant doubles stability window and remembers material downside moves. Immediate conservative fallback on loss of qualification; no forecasting or hardware-specific fixed surplus threshold.
+- Preserve approved setpoint limits, reserve, rotation, confirmation/zero logic and original rise increment evaluated at approved maximum voltage for both hybrid candidates.
+- Compare recorded, slow-response, voltage and report-loss scenarios plus fictional gradual decline, short fluctuations and prolonged stable initial surplus. Archive compact summary and detailed comparison/gate traces; no automatic selection or real control changes.
+
 ## 0.3.30 – Read-only dynamic cascade optimization comparison
 - Require completed compatible 750/1000 W dynamic archives with independent verified-off checks. Compare baseline, faster modeled restart, causal voltage-dependent planning and combined variants using identical archived fictional surplus and report ticks.
 - Rebuild independent single-phase response and compare an additional leave-one-cycle-out plateau-based response model; publish measured baseline mismatch, capture, fictional import, peaks, modeled final zero and sensitivity to slow response, voltage rise/limit and report loss. No use of failed raw batches, no predictive voltage coupling.

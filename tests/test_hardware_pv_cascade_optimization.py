@@ -3,8 +3,8 @@ import unittest
 from dataclasses import replace
 from test_hardware_pv_cascade_live import experiment
 from adaptive_power_manager.hardware_pv_cascade_optimization import (
-    Case,Cycle,Sample,POLICIES,SCENARIOS,simulate_cycle,_held_out_ratios,_local_ratio,_advanced)
-from adaptive_power_manager.hardware_pv_cascade_live import RISE_W,HEADROOM
+    Case,Cycle,Sample,POLICIES,SCENARIOS,simulate_cycle,_held_out_ratios,_local_ratio,_advanced,StableSurplus)
+from adaptive_power_manager.hardware_pv_cascade_live import RISE_W
 from adaptive_power_manager.hardware_pv_dynamics import _nominal
 from adaptive_power_manager.parallel_response import Plateau
 
@@ -68,6 +68,64 @@ class CascadeOptimizationTests(unittest.TestCase):
         self.assertFalse(_advanced((1.0001,2.),(1.,1.)))
         self.assertFalse(_advanced((.5,2.),(1.,1.)))
         self.assertTrue(_advanced((2.,2.),(1.,1.)))
+
+    def _observe(self,gate,t,budget,valid=True,stamp=None):
+        stamp=t-.1 if stamp is None else stamp
+        return gate.update(float(t),budget,(stamp,)*15,(stamp-.05,stamp-.06),valid)
+
+    def test_adaptive_gate_requires_full_advancing_stability_window(self):
+        gate=StableSurplus(50.,3.)
+        for t in range(15):
+            self.assertFalse(self._observe(gate,t,1000.))
+        self.assertTrue(self._observe(gate,15,1000.))
+        # One step down disqualifies, including when a fresh pair has not arrived.
+        self.assertFalse(self._observe(gate,16,990.,stamp=14.9))
+        for t in range(17,32):
+            self.assertFalse(self._observe(gate,t,990.))
+        self.assertTrue(self._observe(gate,32,990.))
+        self.assertFalse(self._observe(gate,33,990.,valid=False))
+        self.assertFalse(self._observe(gate,34,990.,stamp=31.9))
+
+    def test_adaptive_gate_never_qualifies_from_duplicate_or_regressing_reports(self):
+        gate=StableSurplus(50.,3.)
+        for t in range(35):
+            self.assertFalse(self._observe(gate,t,1000.,stamp=-.1))
+        for t in range(35,51):
+            self._observe(gate,t,1000.)
+        self.assertTrue(gate.enabled)
+        self.assertFalse(self._observe(gate,51,1000.,stamp=48.9))
+        self.assertFalse(self._observe(gate,52,0.))
+
+    def test_guarded_gate_remembers_material_downside_and_requalifies(self):
+        gate=StableSurplus(50.,3.,True)
+        for t in range(30):self.assertFalse(self._observe(gate,t,1000.))
+        self.assertTrue(self._observe(gate,30,1000.))
+        self.assertFalse(self._observe(gate,31,900.))
+        for t in range(32,100):
+            self.assertFalse(self._observe(gate,t,900.))
+        for t in range(100,111):self._observe(gate,t,900.)
+        self.assertTrue(gate.enabled)
+
+    def test_hybrid_commands_use_only_qualified_gate_and_original_max_voltage_ramp(self):
+        case,cy=fixture()
+        for policy in ("adaptive","adaptive_guarded"):
+            with self.subTest(policy=policy):
+                r=simulate_cycle(case,cy,policy,"stable_surplus",trace=True)
+                self.assertIsNone(r["fault"]);self.assertTrue(r["modeled_final_zero"])
+                self.assertGreater(r["adaptive_qualified_s"],0.)
+                for c in r["trace"]:
+                    if c["new"]>c["old"]:
+                        p=c["phase"];upper=case.evidence.phases[p-1].upper
+                        approved=case.profile.limits[p].max_voltage_v
+                        self.assertLessEqual(upper(c["new"],approved)-upper(c["old"],approved),RISE_W+.001)
+                    if c["new"]>0 and c.get("adaptive_voltage"):
+                        changes=[g for g in r["gate_trace"] if g["t"]<=c["t"]]
+                        self.assertTrue(changes and changes[-1]["qualified"])
+                for mode,start in (("surplus_ramp",60),("surplus_fluctuation",20)):
+                    baseline=simulate_cycle(case,cy,policy,"recorded",trace=True)["trace"]
+                    stress=simulate_cycle(case,cy,policy,mode,trace=True)["trace"]
+                    self.assertEqual([x for x in baseline if x["t"]<start],
+                                     [x for x in stress if x["t"]<start])
 
     def test_plateau_model_never_trains_on_evaluated_cycle_or_extrapolates(self):
         case,cy=fixture()

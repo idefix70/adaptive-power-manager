@@ -2,7 +2,15 @@
 
 Native Home-Assistant-Integration zur schrittweisen Entwicklung einer intelligenten PV-Überschussregelung für drei unabhängig gemessene, modulierbare Heizlasten.
 
-**Version 0.3.30 – Offline-Vergleich der dynamischen Kaskadenoptimierung.** Die reale Versuchssteuerung und alle Schutzmechanismen bleiben unverändert. Keine automatische PV-Leistungssteuerung.
+**Version 0.3.31 – adaptive Kaskadenoptimierung im Offline-Vergleich.** Keine neue reale Regelstrategie; reale Messfahrten, manuelle Freigaben, Konfiguration und Schutzmechanismen bleiben unverändert.
+
+## Adaptive Kombination (v0.3.31)
+
+- Derselbe Button **Dynamische Kaskadenoptimierung simulieren** vergleicht die vier bisherigen Strategien zusätzlich mit zwei adaptiven Varianten. Beide verwenden den modellierten schnelleren Wiederanlauf. Die spannungsbezogene Leistungsplanung ist nur bei fortschreitenden, frischen, zeitlich passenden elektrischen und Netzdaten sowie ausreichend stabilem verfügbarem fiktivem Überschuss zugelassen.
+- Bei der Variante `adaptive` muss mindestens ein vollständiges Stabilitätsfenster (Maximum aus Bestätigungsfrist und doppelter Reaktionszeit, mindestens vier Messpaare) beobachtet worden sein. Die tolerierte Bandbreite beträgt höchstens den kleineren Wert aus Überschussreserve und 2 % des aktuellen verfügbaren Überschusses, mindestens 1 W als numerische Auflösung. Bei erkennbar fallendem Überschuss, größerer Schwankung, Messlücke, ungültigen Daten oder Nullüberschuss sofort konservative Planung mit der archivierten zugelassenen Maximalspannung und erneute vollständige Qualifikation. Kein vorausgesagter künftiger Überschuss.
+- Die vorsichtigere Variante `adaptive_guarded` benötigt ein doppelt so langes stabiles Fenster und zusätzlich keine wesentliche Abwärtsbewegung während der letzten zwei solcher Fenster. Eine wesentliche Bewegung wird aus aktuellen und früheren fortschreitenden Messpaaren der Basisfensterlänge erkannt. Beide adaptiven Varianten halten zusätzlich das ursprüngliche maximale Anstiegsbudget auch bei zugelassener Maximalspannung ein; Sollwertgrenzen, Überschussreserve, Rotation, Reaktions- und Nullbestätigungen werden nicht gelockert.
+- Weitere gemeinsame hypothetische Vergleichsprofile: absinkender/wieder ansteigender Überschuss, viersekündige Schwankungen und länger konstanter Überschuss (der erste positive Profilwert bleibt bis zur originalen Nullphase bestehen). Die Profile sind definierte Testeingaben, keine PV-Prognosen; nur bereits vorliegende Werte gehen in die modellierte Entscheidung ein. Ein plötzlicher künftiger Leistungsabfall kann auch nach stabilen Messungen eintreten. Keine Garantie für netzbezugsfreien Betrieb.
+- Auswertung inklusive Modellabweichung, Netto-Überschussnutzung, fiktivem Netzbezug, Bezugsspitzen und modelliertem AUS in den beiden unabhängig geschätzten Antwortmodellen. Dauer der Spannungsqualifikation und tatsächlich modellierte adaptive Erhöhungen sind je Teststufe verfügbar; die kompletten Stressvergleiche und adaptive Entscheidungsprotokolle stehen im Ereignis `hardware_pv_cascade_optimization` in observer.db (Sensorattribute bewusst kompakt). Keine automatische Auswahl, kein produktiver Stellbefehl und keine Sicherheitsvalidierung.
 
 ## Dynamische Kaskadenoptimierung (v0.3.30)
 
