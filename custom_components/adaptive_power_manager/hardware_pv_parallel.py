@@ -27,26 +27,29 @@ FREEZE_S=ACTIVE_FREEZE_SECONDS
 class ParallelPlan:
     base: object
     levels: tuple
+    budget_w: float=BUDGET_W
 
     @classmethod
-    def from_evidence(cls,base,profile,evidence):
+    def from_evidence(cls,base,profile,evidence,budget_w=BUDGET_W):
+        if budget_w not in (BUDGET_W,1000.):
+            raise LiveFault("parallel_invalid_budget")
         levels=[]
         for p in PHASES:
             model=evidence.phases[p-1]
             voltage=profile.limits[p].max_voltage_v
-            budget=min(BUDGET_W,base.caps[p-1])
+            budget=min(budget_w,base.caps[p-1])
             level=evidence.clamp(p,model.level(budget,voltage))
             if level<=0 or model.upper(level,voltage)>budget+1e-8:
                 raise LiveFault("parallel_no_supported_target",f"L{p}")
             levels.append(level)
-        return cls(base,tuple(levels))
+        return cls(base,tuple(levels),budget_w)
 
     def metadata(self):
         meta=self.base.metadata()
         for key in ("profile_name","synthetic_phase_seconds","synthetic_steps","strategy"):
             meta.pop(key,None)
         return dict(meta,concurrent_phases=3,scope="fixed_setpoint_parallel_comparison",
-            target_pct=dict(zip(PHASES,self.levels)),model_budget_per_phase_w=BUDGET_W,
+            target_pct=dict(zip(PHASES,self.levels)),model_budget_per_phase_w=self.budget_w,
             combinations=COMBINATIONS,measurement_window_s=WINDOW_S,freeze_suspicion_abort_s=FREEZE_S,
             no_synthetic_surplus=True,eligible_for_live_control=False)
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.27 – Supervised dynamic cascade with separately armed tiers
+- Require completed compatible seven-combination parallel evidence, verify archived measured zero vectors; run four rotating cycles against fictional stepped surplus with actual WP/AP confirmation, causal advancing paired reports, serialized commands, bounded rises, tail reductions and measured all-phase zero holds. Real grid reports are checked and logged, never treated as fictional surplus. Separate archive and explicit no production control/curve publication.
+- Re-arm explicitly for the higher 1000 W model-budget tier only after a successfully covered and confirmed-off lower 750 W tier. Unchanged original guard, freeze delay, limits, time/energy envelope and fault latch. No automatic retry or higher-tier start.
+
 ## 0.3.26 – Separately armed supervised parallel comparison
 - Compare seven single/pair/triple fixed-setpoint combinations, bounded by the existing measured-support model at a 750 W per-phase planning budget, serialized positive commands and real post-acknowledgement feedback. Preserve all electrical/thermal checks, existing ownership and all-phase measured-zero shutdown. Separate archive events; no production curve or automatic PV control.
 - Additional exact whole-meter repeat abort only after 60 seconds of advancing complete unchanged reports during supervised PV hardware tests; existing passive 15-second warning and earlier independent guard conditions remain unchanged.

@@ -654,6 +654,15 @@
       },
       "hardware_pv_parallel_start": {
         "name": "Start parallel test (1, 2 and 3 heaters)"
+      },
+      "hardware_pv_cascade_live_arm": {
+        "name": "Arm dynamic cascade 750 W per phase for 60 s (no start)"
+      },
+      "hardware_pv_cascade_live_high_arm": {
+        "name": "Arm dynamic cascade 1000 W per phase for 60 s (requires passed 750 W test)"
+      },
+      "hardware_pv_cascade_live_start": {
+        "name": "Start dynamic cascade test (all phases)"
       }
     }
   },

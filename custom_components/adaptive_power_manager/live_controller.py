@@ -19,6 +19,8 @@ from .hardware_pv_test import (HardwarePVTest,prepare_test,START_EVENT as TEST_S
 from .grid_source import read_grid
 from .hardware_pv_parallel import (ParallelPlan,ParallelTest,COMBINATIONS,
     START_EVENT as PARALLEL_START,POINT_EVENT as PARALLEL_POINT,RESULT_EVENT as PARALLEL_RESULT)
+from .hardware_pv_cascade_live import (DynamicPlan,DynamicCascadeTest,prepare_dynamic,LEADS,
+    START_EVENT as CASCADE_LIVE_START,POINT_EVENT as CASCADE_LIVE_POINT,RESULT_EVENT as CASCADE_LIVE_RESULT)
 from .hardware_pv_model import load_evidence,phase_metrics,summarize
 from .hardware_pv_adaptive import load_adaptive_evidence,variant_name,adaptive_phase_metrics,adaptive_summary,compare_adaptive_pair
 
@@ -100,7 +102,7 @@ class LiveController:
         if self.busy and self.operation=="hardware_test":
             return self.test_status
         if self.armed_until>time.monotonic():
-            return "armed" if self.armed_mode in ("hardware_test","parallel_test") else "locked"
+            return "armed" if self.armed_mode in ("hardware_test","parallel_test","dynamic_cascade_test") else "locked"
         if self.test_status in ("completed","aborted","failed"):
             return self.test_status
         return "ready"
@@ -286,7 +288,7 @@ class LiveController:
         return True
 
     def test_abort(self):
-        if self.test_preparing or (self.operation=="hardware_test" and self.busy) or self.armed_mode in ("hardware_test","parallel_test"):
+        if self.test_preparing or (self.operation=="hardware_test" and self.busy) or self.armed_mode in ("hardware_test","parallel_test","dynamic_cascade_test"):
             self.abort()
 
     def _parallel_test(self,plan,evidence):
@@ -300,9 +302,10 @@ class LiveController:
         def progress(data):
             self.test_details.update(data)
             self.publish()
-        return ParallelTest(self.runner(),plan,grid,settings_ok,progress,evidence)
+        cls=DynamicCascadeTest if isinstance(plan,DynamicPlan) else ParallelTest
+        return cls(self.runner(),plan,grid,settings_ok,progress,evidence)
 
-    async def test_arm_parallel(self):
+    async def test_arm_parallel(self,dynamic_budget=None):
         if not self._test_available():
             return False
         self.armed_until=0;self.armed_mode=None;self.test_plan=None;self.test_evidence=None
@@ -313,23 +316,32 @@ class LiveController:
             if (self.stop_requested or not self._test_available(allow_preparing=True) or
                     prepare_test(self.m,self.profile,"variable_steps","adaptive_750")!=base):
                 raise LiveFault("test_preparation_cancelled_or_changed")
-            plan=ParallelPlan.from_evidence(base,self.profile,evidence)
+            if dynamic_budget is None:
+                plan=ParallelPlan.from_evidence(base,self.profile,evidence)
+            else:
+                plan=await self.m._db(prepare_dynamic,self.m.db,base,self.profile,self.m.limit,self.m.margin,
+                                      evidence,dynamic_budget)
+                if (self.stop_requested or not self._test_available(allow_preparing=True) or
+                        prepare_test(self.m,self.profile,"variable_steps","adaptive_750")!=base):
+                    raise LiveFault("test_preparation_cancelled_or_changed")
             self._parallel_test(plan,evidence).preflight()
             self.test_plan=plan;self.test_evidence=evidence
-            self.armed_mode="parallel_test";self.armed_until=time.monotonic()+ARM_SECONDS
+            self.armed_mode="parallel_test" if dynamic_budget is None else "dynamic_cascade_test"
+            self.armed_until=time.monotonic()+ARM_SECONDS
             self.test_status="ready";self.test_shutdown="idle";self.test_error=""
-            self.test_details={"plan":plan.metadata(),"variant":"parallel_comparison"}
+            self.test_details={"plan":plan.metadata(),"variant":"parallel_comparison" if dynamic_budget is None else "dynamic_cascade"}
             return True
         except Exception as exc:
             self.test_status="failed";self.test_error=str(exc)[:180]
-            self.test_details={"variant":"parallel_comparison","fault_details":getattr(exc,"diagnostic",{})}
+            self.test_details={"variant":"parallel_comparison" if dynamic_budget is None else "dynamic_cascade","fault_details":getattr(exc,"diagnostic",{})}
             return False
         finally:
             self.test_preparing=False
             self.publish()
 
-    def test_start_parallel(self):
-        if (not self._test_available() or self.armed_mode!="parallel_test"
+    def test_start_parallel(self,dynamic=False):
+        expected="dynamic_cascade_test" if dynamic else "parallel_test"
+        if (not self._test_available() or self.armed_mode!=expected
                 or self.armed_until<=time.monotonic() or self.test_plan is None):
             return False
         plan,evidence=self.test_plan,self.test_evidence
@@ -341,14 +353,18 @@ class LiveController:
             self.test_error=str(exc)[:180];self.test_status="failed";self.publish();return False
         self.stop_requested=False;self.operation="hardware_test";self.test_status="running"
         self.test_shutdown="in_progress";self.test_error=""
-        self.test_details={"plan":plan.metadata(),"variant":"parallel_comparison",
-            "completed_combinations":0,"total_combinations":len(COMBINATIONS)}
+        self.test_details={"plan":plan.metadata(),"variant":"dynamic_cascade" if dynamic else "parallel_comparison"}
+        self.test_details.update({"completed_cycles":0,"total_cycles":len(LEADS)} if dynamic else
+            {"completed_combinations":0,"total_combinations":len(COMBINATIONS)})
         self.task=self.m.hass.async_create_task(self._run_parallel_test(plan,evidence),
             name=f"{DOMAIN} supervised parallel comparison")
         self.publish()
         return True
 
     async def _run_parallel_test(self,plan,evidence):
+        dynamic=isinstance(plan,DynamicPlan)
+        start_event,point_event,result_event=(CASCADE_LIVE_START,CASCADE_LIVE_POINT,CASCADE_LIVE_RESULT) if dynamic else (PARALLEL_START,PARALLEL_POINT,PARALLEL_RESULT)
+        steps=range(len(LEADS)) if dynamic else COMBINATIONS
         run_id=str(uuid.uuid4())
         self.test_details["run_id"]=run_id
         experiment=None;owned=False;started=False;cancelled=False
@@ -359,7 +375,7 @@ class LiveController:
             await self.m._db(self.guard.reserve,run_id,self.fingerprint)
             owned=True
             self.marker={"run_id":run_id,"mapping":self.fingerprint,"state":"active","reason":""}
-            await self.m._db(self.m.db.observer_event,time.time(),PARALLEL_START,
+            await self.m._db(self.m.db.observer_event,time.time(),start_event,
                 {"version":VERSION,"run_id":run_id,"plan":plan.metadata(),"model":evidence.metadata(),
                  "profile":self.profile.metadata(),"temperature_limit_c":self.m.limit,
                  "temperature_margin_c":self.m.margin,"eligible_for_live_control":False,
@@ -367,13 +383,13 @@ class LiveController:
             started=True
             experiment.preflight()
             await experiment.zero()
-            for combo in COMBINATIONS:
+            for combo in steps:
                 experiment._clock()
                 experiment.authorize()
-                self.test_details["combination"]=combo
+                self.test_details["cycle" if dynamic else "combination"]=combo+1 if dynamic else combo
                 self.publish()
                 result=await experiment.point(combo)
-                await self.m._db(self.m.db.observer_event,time.time(),PARALLEL_POINT,
+                await self.m._db(self.m.db.observer_event,time.time(),point_event,
                     {"run_id":run_id,"point":result,"energy":experiment.io.energy(),
                      "raw":experiment.io.rows,"commands":experiment.io.commands,
                      "shutdown":dict(experiment.runner.shutdown_result),
@@ -405,7 +421,7 @@ class LiveController:
                 comparison=experiment.comparison()
                 if started:
                     try:
-                        await self.m._db(self.m.db.observer_event,time.time(),PARALLEL_RESULT,
+                        await self.m._db(self.m.db.observer_event,time.time(),result_event,
                             {"run_id":run_id,"status":status,"reason":reason,"fault_details":fault,
                              "plan":plan.metadata(),"comparison":comparison,"energy":experiment.io.energy(),
                              "shutdown":dict(experiment.runner.shutdown_result),"raw":experiment.io.rows,
@@ -426,8 +442,8 @@ class LiveController:
                     self.marker={"run_id":run_id,"mapping":self.fingerprint,"state":"latched","reason":"guard_io_error"}
                     _LOGGER.exception("Parallel test ownership finalization failed")
                 self.test_shutdown="confirmed" if off_confirmed else "unconfirmed"
-                self.test_details.update(experiment.io.energy(),completed_combinations=len(experiment.points),
-                    comparison=comparison,shutdown=dict(experiment.runner.shutdown_result))
+                self.test_details.update(experiment.io.energy(),comparison=comparison,shutdown=dict(experiment.runner.shutdown_result))
+                self.test_details["completed_cycles" if dynamic else "completed_combinations"]=len(experiment.points)
             else:
                 self.test_shutdown="idle"
                 try:
@@ -435,7 +451,7 @@ class LiveController:
                 except Exception:
                     self.guard_ok=False
             self.test_status=status;self.test_error=reason
-            self.test_details.update(fault_details=fault,combination=None)
+            self.test_details.update(fault_details=fault,combination=None,cycle=None)
             self.publish()
         if cancelled:
             raise asyncio.CancelledError

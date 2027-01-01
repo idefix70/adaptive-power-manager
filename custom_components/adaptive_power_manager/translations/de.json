@@ -654,6 +654,15 @@
       },
       "hardware_pv_parallel_start": {
         "name": "Paralleltest starten (1, 2 und 3 Heizstäbe)"
+      },
+      "hardware_pv_cascade_live_arm": {
+        "name": "Dynamischen Kaskadentest 750 W pro Phase 60 s freigeben (kein Start)"
+      },
+      "hardware_pv_cascade_live_high_arm": {
+        "name": "Dynamischen Kaskadentest 1000 W pro Phase 60 s freigeben (nur nach bestandenem 750-W-Test)"
+      },
+      "hardware_pv_cascade_live_start": {
+        "name": "Dynamischen Kaskadentest starten (alle Phasen)"
       }
     }
   },

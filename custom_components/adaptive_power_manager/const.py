@@ -1,7 +1,7 @@
 """Integration constants. Device-specific entity IDs reside in the local config entry."""
 DOMAIN = "adaptive_power_manager"
 NAME = "Adaptive Power Manager"
-VERSION = "0.3.26"
+VERSION = "0.3.27"
 PHASES = (1, 2, 3)
 REQUIRED_PHASE = ("slp", "ilp", "wp", "ap", "vp")
 OPTIONAL_PHASE = ("rp", "lfp")
