@@ -465,6 +465,22 @@
           "failed": "Wirtschaftlichkeitssimulation fehlgeschlagen"
         }
       },
+      "shadow_guarded": {
+        "name": "Abgesicherte PV-Kaskade – Schattenbetrieb",
+        "state": {
+          "disabled": "Deaktiviert",
+          "waiting_for_data": "Warte auf gültige Netzleistung",
+          "blocked": "Pausiert – reale Anlage oder Messdaten",
+          "active": "Virtuelle Kaskaden werden verglichen",
+          "zero_wait": "Virtueller Nullzustand wird bestätigt",
+          "idle": "Kein nutzbarer Überschuss",
+          "storage_error": "Speicherfehler – pausiert",
+          "config_error": "Konfiguration ungültig",
+          "waiting_for_reserve": "Warte auf gültigen Überschussreserve-Helfer",
+          "waiting_for_evidence": "Warte auf passende abgeschlossene Hardwaretests",
+          "model_fault": "Modellfehler – Vergleich pausiert"
+        }
+      },
       "shadow_capture_fast": {
         "name": "Schneller PV-Schattenregler",
         "state": {

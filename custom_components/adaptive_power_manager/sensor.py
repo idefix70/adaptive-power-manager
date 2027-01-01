@@ -8,6 +8,7 @@ from .history_analysis import STATES as ANALYSIS_STATES
 
 ENUMS={
  "shadow_cascade":["disabled","waiting_for_reserve","waiting_for_data","blocked","active","zero_wait","idle","storage_error","config_error"],
+ "shadow_guarded":["disabled","waiting_for_reserve","waiting_for_data","waiting_for_evidence","blocked","active","zero_wait","idle","storage_error","config_error","model_fault"],
  "shadow_capture_fast":["disabled","waiting_for_reserve","waiting_for_data","blocked","active","zero_wait","idle","storage_error","config_error"],
  "observer_status":["starting","monitoring","database_error"],
  "meter_freeze":["collecting","monitoring","suspected","unavailable"],
@@ -71,6 +72,8 @@ class APMSensor(APMEntity,SensorEntity):
             return dict(data.get("grid_cadence_details",{}),diagnostic_only=True,eligible_for_live_control=False)
         if self._key=="shadow_cascade":
             return dict(data.get("shadow_details",{}),diagnostic_only=True)
+        if self._key=="shadow_guarded":
+            return dict(data.get("shadow_guarded_details",{}),diagnostic_only=True,eligible_for_live_control=False)
         if self._key=="shadow_capture_fast":
             return dict(data.get("shadow_capture_details",{}),diagnostic_only=True)
         if self._key.startswith("drift_l"):
@@ -114,7 +117,7 @@ async def async_setup_entry(hass,entry,async_add_entities):
           "calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration","live_settling_duration","calibration_settling_duration"]
     keys.extend(f"drift_l{p}" for p in PHASES)
     keys.extend(ANALYSES)
-    keys.extend(("shadow_cascade","shadow_capture_fast","grid_report_cadence","hardware_pv_test","hardware_pv_test_shutdown","hardware_pv_test_energy","hardware_pv_test_cost"))
+    keys.extend(("shadow_cascade","shadow_capture_fast","shadow_guarded","grid_report_cadence","hardware_pv_test","hardware_pv_test_shutdown","hardware_pv_test_energy","hardware_pv_test_cost"))
     async_add_entities([APMSensor(m,k,"Wh" if k=="hardware_pv_test_energy" else "EUR" if k=="hardware_pv_test_cost" else "s" if k.endswith(("_age","_duration")) else "%" if k in ("calibration_target","live_target") else None,
         diag=k not in ("calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_calibration","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration","live_settling_duration","calibration_settling_duration"))
         for k in keys])

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.32 – Read-only guarded adaptive real-time shadow
+- Compare conservative restart and guarded adaptive planning on actual valid net-grid and electrical report snapshots while the real heaters are idle. Use matching completed 750/1000 W tier test archives; restrict to the tested upper-tier levels, independently fitted WP response with completed-cycle plateau ratios, no extrapolation.
+- Share causal stability qualification; keep conservative planning on disqualification, serialized virtual changes and the maximum-approved-voltage rise cap. Separate persisted virtual rotation, gap-aware modeled energy comparison and source/qualification/command traces in existing observer DB.
+- Automatically follow existing shadow mode; pause on invalid reports, other operations, profile mismatch or model fault. Add diagnostic status sensor. No new hardware commands, live-policy selection, guard changes or calibration promotion. Real sunlight validation remains outstanding.
+
 ## 0.3.31 – Causal adaptive cascade planning comparison
 - Add two offline hybrid variants: optimized modeled restart plus voltage planning only on fresh advancing paired stable surplus; guarded variant doubles stability window and remembers material downside moves. Immediate conservative fallback on loss of qualification; no forecasting or hardware-specific fixed surplus threshold.
 - Preserve approved setpoint limits, reserve, rotation, confirmation/zero logic and original rise increment evaluated at approved maximum voltage for both hybrid candidates.

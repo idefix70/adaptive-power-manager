@@ -271,7 +271,7 @@ def load_cases(observer,calibration):
                         continue
                     run=result["run_id"]
                     sid,start=next((i,s) for i,s in starts if i<rid and s["run_id"]==run)
-                    if start["version"] not in ("0.3.27","0.3.28","0.3.29","0.3.30","0.3.31"):
+                    if start["version"] not in ("0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32"):
                         continue
                     tariffs=start["plan"]["tariffs_eur_kwh"]
                     base=TestPlan.from_settings(ShadowConfig(caps=caps),reserve,
