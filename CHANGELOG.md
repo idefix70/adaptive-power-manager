@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.28 – Context-matched under-response confirmation
+- Separate position feedback, measured directional power/current response, and model deviation diagnostics. The existing timeouts, electrical/thermal checks, freeze watch, durable guard and all-phase zero verification remain unchanged.
+- For the high dynamic tier only, reuse a completed and measured-off nominal reference cycle at identical triple setpoints, independently verifying fresh post-acknowledgement joint vectors. A later failed cycle does not invalidate this explicitly scoped reference, and its failed data is not used. No recursive learning from updated confirmations.
+- Accept only a bounded observed under-response with four advancing stable post-acknowledgement vectors, real WP/AP rise, matching other phases, and unchanged upper bound, model allocation and target ceilings. Archive reference and confirmation details; no other mode or production-control authorization.
+
 ## 0.3.27 – Supervised dynamic cascade with separately armed tiers
 - Require completed compatible seven-combination parallel evidence, verify archived measured zero vectors; run four rotating cycles against fictional stepped surplus with actual WP/AP confirmation, causal advancing paired reports, serialized commands, bounded rises, tail reductions and measured all-phase zero holds. Real grid reports are checked and logged, never treated as fictional surplus. Separate archive and explicit no production control/curve publication.
 - Re-arm explicitly for the higher 1000 W model-budget tier only after a successfully covered and confirmed-off lower 750 W tier. Unchanged original guard, freeze delay, limits, time/energy envelope and fault latch. No automatic retry or higher-tier start.

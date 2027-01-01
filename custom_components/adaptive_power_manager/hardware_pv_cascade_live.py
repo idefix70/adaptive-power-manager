@@ -17,6 +17,8 @@ from .hardware_pv_test import (SAMPLE_WAIT, FEEDBACK_WAIT, OFF_WAIT, SLP_TOL,
 from .hardware_pv_model import valid_energy
 from .live_runner import LiveFault
 from .meter_freeze import MeterFreezeMonitor
+from .hardware_pv_dynamics import _nominal
+from .parallel_response import ParallelResponse,reference_from_cycle,observe_under_response
 
 START_EVENT="hardware_cascade_live_started"
 POINT_EVENT="hardware_cascade_live_cycle"
@@ -78,6 +80,7 @@ class DynamicPlan:
     parallel_run_id: str
     upper_w: tuple
     low_run_id: str | None=None
+    response: ParallelResponse | None=None
 
     @property
     def base(self):return self.parallel.base
@@ -88,6 +91,8 @@ class DynamicPlan:
         meta=self.parallel.metadata()
         meta.pop("combinations",None)
         meta.pop("measurement_window_s",None)
+        if self.response is not None:
+            meta["parallel_response_reference"]=self.response.metadata()
         return dict(meta,scope="supervised_dynamic_cascade",no_synthetic_surplus=False,
             parallel_reference_run_id=self.parallel_run_id,low_dynamic_reference_run_id=self.low_run_id,
             upper_model_w_at_approved_max_voltage=self.upper_w,lead_sequence=LEADS,
@@ -135,7 +140,7 @@ def prepare_dynamic(db,base,profile,limit,margin,evidence,budget_w=750.):
             try:
                 run=result["run_id"]
                 sid,start=next((i,s) for i,s in starts if i<rid and s["run_id"]==run)
-                if (start["version"] not in ("0.3.26","0.3.27") or not _match_start(start,profile,limit,margin,evidence,low.metadata())
+                if (start["version"] not in ("0.3.26","0.3.27","0.3.28") or not _match_start(start,profile,limit,margin,evidence,low.metadata())
                         or result["plan"]!=start["plan"] or result["status"]!="completed"
                         or result["eligible_for_live_control"] is not False or result["eligible_for_live_curve"] is not False
                         or result["comparison"]["complete"] is not True or not _verified_off(result)):
@@ -156,9 +161,9 @@ def prepare_dynamic(db,base,profile,limit,margin,evidence,budget_w=750.):
                 continue
         if not selected:
             raise LiveFault("cascade_matching_parallel_reference_required")
-        def plan_for(parallel,previous=None):
+        def plan_for(parallel,previous=None,response=None):
             return DynamicPlan(parallel,selected,tuple(evidence.phases[p-1].upper(
-                parallel.levels[p-1],profile.limits[p].max_voltage_v) for p in PHASES),previous)
+                parallel.levels[p-1],profile.limits[p].max_voltage_v) for p in PHASES),previous,response)
         if budget_w==750.:
             return plan_for(low)
         # Higher tier NEVER starts from a mere fixed-combination run.
@@ -169,7 +174,7 @@ def prepare_dynamic(db,base,profile,limit,margin,evidence,budget_w=750.):
             try:
                 run=result["run_id"]
                 sid,start=next((i,s) for i,s in low_start if i<rid and s["run_id"]==run)
-                if (start["version"]!="0.3.27" or not _match_start(start,profile,limit,margin,evidence,low_plan.metadata())
+                if (start["version"] not in ("0.3.27","0.3.28") or not _match_start(start,profile,limit,margin,evidence,low_plan.metadata())
                         or result["plan"]!=start["plan"] or result["status"]!="completed"
                         or result["comparison"]["coverage_passed"] is not True or not _verified_off(result)):
                     continue
@@ -183,10 +188,45 @@ def prepare_dynamic(db,base,profile,limit,margin,evidence,budget_w=750.):
                 high=ParallelPlan.from_evidence(base,profile,evidence,1000.)
                 if not all(a>b for a,b in zip(high.levels,low.levels)):
                     raise LiveFault("cascade_higher_support_unavailable")
-                return plan_for(high,run)
+                strict=plan_for(high,run)
+                reference=_load_parallel_response(con,strict,profile,limit,margin,evidence)
+                return plan_for(high,run,reference)
             except (KeyError,ValueError,TypeError,StopIteration,OverflowError):
                 continue
         raise LiveFault("cascade_completed_lower_tier_required")
+
+
+def _load_parallel_response(con,strict,profile,limit,margin,evidence):
+    """Only original, nominal-only matched high-tier archives.
+
+    In a failed run use exclusively its separately persisted completed and
+    confirmed-off cycle(s), never the failed raw batch. Freeze the first
+    eligible reference; a corrected run cannot recursively weaken it.
+    """
+    starts=_events(con,START_EVENT);points=_events(con,POINT_EVENT)
+    for rid,result in reversed(_events(con,RESULT_EVENT)):
+        try:
+            run=result["run_id"]
+            sid,start=next((i,s) for i,s in starts if i<rid and s["run_id"]==run)
+            if (start["version"] not in ("0.3.27","0.3.28")
+                or not _match_start(start,profile,limit,margin,evidence,strict.metadata())
+                or result["plan"]!=start["plan"] or not _verified_off(result)
+                or result["eligible_for_live_control"] is not False or result["eligible_for_live_curve"] is not False
+                or not (result["status"]=="completed" or (result["status"]=="failed" and
+                    result["fault_details"]["code"] in ("feedback_timeout","cascade_power_model_deviation")))):
+                continue
+            cycles=list(reversed([p for i,p in points if sid<i<rid and p["run_id"]==run]))
+            if (not cycles or len(cycles)>4 or result["comparison"]["points"]!=[p["point"] for p in cycles]
+                or [p["point"]["first_phase"] for p in cycles]!=list(LEADS[:len(cycles)])
+                or not all(_verified_off(p) for p in cycles)):
+                continue
+            for b in cycles[:3]:
+                ref=reference_from_cycle(b,strict.levels,evidence,profile)
+                if ref is not None:
+                    return ref
+        except (KeyError,ValueError,TypeError,StopIteration,OverflowError,IndexError):
+            continue
+    return None
 
 
 class DynamicCascadeTest(ParallelTest):
@@ -260,7 +300,7 @@ class DynamicCascadeTest(ParallelTest):
                 break
         return order,desired
 
-    async def _request(self,p,x,reason):
+    async def _request(self,p,x,reason,vals):
         old=self.active.get(p,0.)
         if (not self.io.permitted or self.pending or p not in PHASES or x==old
             or not 0<=x<=self.dynamic_plan.levels[p-1] or self.evidence.clamp(p,x)!=x):
@@ -269,6 +309,8 @@ class DynamicCascadeTest(ParallelTest):
         await self.io.command(p,x)
         ack=self.io.wall()
         self.pending={"phase":p,"old":old,"new":x,"ack":ack,"reason":reason,
+                      "before_wp":vals[p]["wp"],"before_ap":vals[p]["ap"],"before_vp":vals[p]["vp"],
+                      "under_samples":[],
                       "deadline":self.io.mono()+(OFF_WAIT if x==0 else FEEDBACK_WAIT),"zeros":0,"stamps":None}
         self.last_ack=ack
 
@@ -276,7 +318,7 @@ class DynamicCascadeTest(ParallelTest):
         c=self.pending;p=c["phase"];x=c["new"];v=vals[p]
         stamps=self.runner._stamps(r,p)
         post=all(s>c["ack"] for s in stamps)
-        confirmed=False
+        confirmed=False;mode="measured_zero";diagnostic={}
         if not x:
             if post and self.runner._is_off(v):
                 if c["stamps"] is None or all(a>b for a,b in zip(stamps,c["stamps"])):
@@ -284,19 +326,71 @@ class DynamicCascadeTest(ParallelTest):
                     confirmed=c["zeros"]>=2
             else:
                 c["zeros"]=0;c["stamps"]=None
-        elif (post and abs(v["slp"]-x)<=SLP_TOL and abs(v["ilp"]-x)<=ILP_TOL
-                and v["ap"]>.02 and self.evidence.wp_ready(p,x,v["vp"],v["wp"],
-                    r[f"wp{p}"].reported,c["ack"],"up" if x>c["old"] else "down")
-                and wall-c["ack"]>=self.evidence.phases[p-1].reaction_s):
-            confirmed=True
+        else:
+            direction="up" if x>c["old"] else "down"
+            position=post and abs(v["slp"]-x)<=SLP_TOL and abs(v["ilp"]-x)<=ILP_TOL
+            ready_time=wall-c["ack"]>=self.evidence.phases[p-1].reaction_s
+            fit=self.evidence.fits[p-1]
+            expected=_nominal(fit.curve,x,v["vp"])
+            old_expected=_nominal(fit.curve,c["old"],c["before_vp"])
+            sign=1. if direction=="up" else -1.
+            directional=(post and sign*(v["wp"]-c["before_wp"])>=max(2.,.10*abs(expected-old_expected))
+                         and sign*(v["ap"]-c["before_ap"])>.02)
+            nominal_ready=position and ready_time and v["ap"]>.02 and self.evidence.wp_ready(
+                p,x,v["vp"],v["wp"],r[f"wp{p}"].reported,c["ack"],direction)
+            diagnostic={"phase":p,"target_pct":x,"slp_pct":v["slp"],"ilp_pct":v["ilp"],
+                "wp_w":v["wp"],"ap_a":v["ap"],"voltage_v":v["vp"],"expected_nominal_w":expected,
+                "nominal_min_w":expected-max(25.,.12*expected),"nominal_max_w":expected+max(25.,.12*expected),
+                "position_confirmed":position,"post_ack_reports":post,"directional_response_observed":directional,
+                "elapsed_s":wall-c["ack"],
+                "before_wp_w":c["before_wp"],"before_ap_a":c["before_ap"]}
+            if nominal_ready:
+                confirmed=True;mode="nominal"
+            else:
+                # The only added branch is a previously observed EXACT
+                # all-three-high setpoint. No higher commands or different
+                # combinations are authorized by an under-response.
+                ref=self.dynamic_plan.response
+                matched=(ref is not None and direction=="up" and x==ref.levels[p-1]
+                    and all(self.active.get(q,0.)==ref.levels[q-1] for q in PHASES if q!=p))
+                if matched:
+                    lower=ref.lower(p,expected)
+                    diagnostic.update(reference_run_id=ref.run_id,reference_cycle=ref.cycle,
+                                      reference_min_w=lower)
+                    all_stamps=tuple(s for q in PHASES for s in self.runner._stamps(r,q))
+                    others_valid=True
+                    for q in PHASES:
+                        if q==p:continue
+                        qv=vals[q];qe=_nominal(self.evidence.fits[q-1].curve,ref.levels[q-1],qv["vp"])
+                        qt=max(25.,.12*qe)
+                        if not min(qe-qt,ref.lower(q,qe))<=qv["wp"]<=qe+qt:
+                            others_valid=False
+                    diagnostic["other_phases_within_reference"]=others_valid
+                    # Post-ack feedback and the original fitted timing floor
+                    # are still required. Four advancing stable whole vectors
+                    # provide independent evidence of positive WP/AP response.
+                    if (others_valid and position and ready_time and r[f"wp{p}"].reported>=c["ack"]+fit.shapes[direction]["typical"].settled):
+                        if observe_under_response(c["under_samples"],all_stamps,wall,c["ack"],expected,
+                            v["wp"],v["ap"],c["before_wp"],c["before_ap"],old_expected,lower):
+                            confirmed=True;mode="matched_parallel_under_response"
+                    else:c["under_samples"].clear()
+                    diagnostic["reference_vectors"]=len(c["under_samples"])
         if confirmed:
             if x:self.active[p]=x
             else:self.active.pop(p,None)
-            self.transitions.append({"phase":p,"old_pct":c["old"],"new_pct":x,"reason":c["reason"],
-                                     "ack_wall":c["ack"],"confirmed_wall":wall})
+            transition={"phase":p,"old_pct":c["old"],"new_pct":x,"reason":c["reason"],
+                         "ack_wall":c["ack"],"confirmed_wall":wall,"confirmation_mode":mode}
+            if mode=="matched_parallel_under_response":
+                transition["response_diagnostic"]=diagnostic
+            self.transitions.append(transition)
             self.pending=None
         elif self.io.mono()>=c["deadline"]:
-            raise LiveFault("feedback_timeout",f"L{p}")
+            if x and diagnostic.get("position_confirmed"):
+                code=("cascade_power_model_deviation" if diagnostic["directional_response_observed"] and v["wp"]>2 and v["ap"]>.02 and
+                      not diagnostic["nominal_min_w"]<=v["wp"]<=diagnostic["nominal_max_w"]
+                      else "cascade_power_response_unconfirmed")
+                raise LiveFault(code,f"L{p}",diagnostic)
+            raise LiveFault("feedback_timeout",f"L{p}",diagnostic)
 
     async def zero(self):
         self.io.permitted=False
@@ -387,7 +481,7 @@ class DynamicCascadeTest(ParallelTest):
             drops=[p for p in reversed(order) if wanted[p]<self.active.get(p,0.)]
             if drops:
                 p=drops[0]
-                await self._request(p,wanted[p],"reduce_tail")
+                await self._request(p,wanted[p],"reduce_tail",vals)
             elif fresh and gross-measured>self.plan.reserve and wall-self.last_ack>=max(g.reaction_s for g in self.evidence.phases):
                 for i,p in enumerate(order):
                     old=self.active.get(p,0.)
@@ -401,7 +495,7 @@ class DynamicCascadeTest(ParallelTest):
                     # Allow rounding to the supported maximum only if the
                     # conservative budget AND the headroom bound suffice.
                     if target>old:
-                        await self._request(p,target,"rise")
+                        await self._request(p,target,"rise",vals)
                         if first is None:first=p
                     break
             last_usable=usable
@@ -415,6 +509,7 @@ class DynamicCascadeTest(ParallelTest):
                 "settled_triple_seconds":round(settled_triple_s,3),
                 "reductions":sum(t["new_pct"]<t["old_pct"] for t in transitions),
                 "nonzero_reductions":sum(0<t["new_pct"]<t["old_pct"] for t in transitions),
+                "matched_parallel_confirmations":sum(t.get("confirmation_mode")=="matched_parallel_under_response" for t in transitions),
                 "transitions":transitions,"zero_dwell_confirmed":True,"metrics":self._metrics(cycle)}
         if cycle<3:
             next_lead=self.lead%3+1

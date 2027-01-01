@@ -2,7 +2,14 @@
 
 Native Home-Assistant-Integration zur schrittweisen Entwicklung einer intelligenten PV-Überschussregelung für drei unabhängig gemessene, modulierbare Heizlasten.
 
-**Version 0.3.27 – separat freigegebener dynamischer Kaskadentest mit echter Rückmeldung und fiktivem PV-Überschuss.** Keine automatische PV-Leistungssteuerung. Reale Messfahrten sind nur mit fachlich geprüften Grenzen, unabhängig wirksamen Schutzmaßnahmen und manueller Freigabe möglich.
+**Version 0.3.28 – kontextgebundene Unterleistungsbestätigung für den beaufsichtigten dynamischen Kaskadentest.** Keine automatische PV-Leistungssteuerung. Reale Messfahrten sind nur mit fachlich geprüften Grenzen, unabhängig wirksamen Schutzmaßnahmen und manueller Freigabe möglich.
+
+## Modellabweichung im dynamischen Kaskadentest (v0.3.28)
+
+- Stellwertbestätigung, frische reale WP/AP-Reaktion und Modellplausibilität werden getrennt protokolliert. Bei ausbleibender Stellwertbestätigung bleibt `feedback_timeout` erhalten; eine nachgewiesene Leistungsantwort außerhalb des Modellfensters wird als `cascade_power_model_deviation` erfasst. Eine nicht ausreichend bestätigte Leistungsantwort ist `cascade_power_response_unconfirmed`. Alle führen weiterhin zur bisherigen Allphasenabschaltung/Schutzsperre.
+- Die zusätzliche Unterleistungsprüfung gilt nur in der 1000-W-Teststufe am **exakt gleichen bereits beobachteten Dreiphasen-Sollwertpunkt**. Als Referenz darf ein separat vollständig gemessener und bestätigt abgeschalteter, modellkonformer Zyklus eines kompatiblen früheren nominellen Tests dienen, selbst wenn erst ein späterer Zyklus scheiterte. Keine Verwendung der fehlgeschlagenen Messsequenz, keine rekursive Anpassung mit bereits korrigierten Testfahrten. Fehlt diese Referenz, bleibt die normale Modellprüfung aktiv.
+- Die ursprüngliche obere Modellplausibilitätsgrenze und alle Leistungs-/Strom-/Spannungs-/Temperaturgrenzen, die konservative Leistungszuteilung, die Stellwertobergrenzen, die 15-s-Bestätigungsfrist und die 60-s-Zusatzprüfung eingefrorener Messwerte bleiben unverändert. Nur eine Unterleistung im Bereich der beobachteten, spannungsbezogenen Referenz (zusätzlicher 5 % Abstand vom beobachteten Minimalverhältnis, absolute Untergrenze 80 % des Nominalmodells) kann zusätzlich bestätigt werden. Erforderlich sind die echte Stellwertbestätigung, richtige messbare WP- und AP-Anstiegsrichtung, vier frische fortschreitende stabile Gesamtmessvektoren über mindestens etwa 3 s, andere Phasen innerhalb ihres Referenz-/Nominalfensters und der vorhandene Reaktionszeitboden.
+- Die Referenz-ID, die Messgrenzen und die zusätzliche Bestätigungsart werden in der Testfahrt mitgespeichert. Dies ist eine begrenzte experimentelle Validierung, keine neue Kalibrierung, Übertragung auf andere Lastpunkte, Aufhebung der Schutzsperre oder Freigabe des automatischen PV-Betriebs. Nach einem Fehler bleibt die manuelle Anlagenprüfung mit bestätigtem AUS-Zustand erforderlich, anschließend neue explizite Freigabe.
 
 ## Dynamischer Kaskadentest (v0.3.27)
 

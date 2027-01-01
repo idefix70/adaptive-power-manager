@@ -355,6 +355,13 @@ class LiveControllerTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(c.test_details["comparison"]["coverage_passed"])
             self.assertFalse(any(io.levels.values()))
             self.assertIsNone(c.guard.get())
+            # The completed nominal high test supplies the narrow reference
+            # for a subsequent explicitly armed retry, without writing.
+            prior=len(io.commands)
+            self.assertTrue(await c.test_arm_parallel(1000.),c.test_error)
+            self.assertIsNotNone(c.test_plan.response)
+            self.assertEqual(len(io.commands),prior)
+            c.test_abort()
         with sqlite3.connect(self.manager.db.observer) as db:
             rows=[(k,json.loads(v)) for k,v in db.execute("select event_type,details_json from observer_runs "
                     "where event_type like 'hardware_cascade_live_%' order by id")]
