@@ -549,6 +549,17 @@
           "failed": "Vergleich fehlgeschlagen"
         }
       },
+      "hardware_cascade_optimization": {
+        "name": "Dynamische Kaskadenoptimierung – Vergleich",
+        "state": {
+          "idle": "Bereit",
+          "running": "Simulation läuft",
+          "completed": "Simulation abgeschlossen",
+          "limited": "Simulation abgeschlossen – begrenzte Aussagekraft",
+          "no_data": "Keine passenden vollständigen Messfahrten",
+          "failed": "Simulation fehlgeschlagen"
+        }
+      },
       "hardware_cascade": {
         "name": "PV-Kaskade – Parallelbetrieb (Simulation)",
         "state": {
@@ -645,6 +656,9 @@
       },
       "hardware_reductions_start": {
         "name": "PV-Abregelstrategien simulieren (Messdaten)"
+      },
+      "hardware_cascade_optimization_start": {
+        "name": "Dynamische Kaskadenoptimierung simulieren"
       },
       "hardware_cascade_start": {
         "name": "PV-Kaskade mit Messdaten simulieren (1–3 Heizstäbe)"

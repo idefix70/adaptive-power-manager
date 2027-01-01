@@ -549,6 +549,17 @@
           "failed": "Comparison failed"
         }
       },
+      "hardware_cascade_optimization": {
+        "name": "Dynamic cascade optimization – comparison",
+        "state": {
+          "idle": "Ready",
+          "running": "Simulating",
+          "completed": "Simulation complete",
+          "limited": "Simulation complete – limited evidence",
+          "no_data": "No matching complete test runs",
+          "failed": "Simulation failed"
+        }
+      },
       "hardware_cascade": {
         "name": "PV cascade – parallel operation (simulation)",
         "state": {
@@ -645,6 +656,9 @@
       },
       "hardware_reductions_start": {
         "name": "Simulate PV reductions with measured data"
+      },
+      "hardware_cascade_optimization_start": {
+        "name": "Simulate dynamic cascade optimization"
       },
       "hardware_cascade_start": {
         "name": "Simulate PV cascade with measured data (1–3 heaters)"

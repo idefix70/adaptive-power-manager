@@ -39,9 +39,10 @@ from .hardware_pv_dynamics import EVENT as DYNAMICS_EVENT, compare_dynamics
 from .hardware_pv_response import EVENT as RESPONSE_VALIDATION_EVENT, compare_response
 from .hardware_pv_reductions import EVENT as REDUCTION_EVENT, compare_reductions
 from .hardware_pv_cascade import EVENT as CASCADE_COMPARISON_EVENT, compare_cascade
+from .hardware_pv_cascade_optimization import EVENT as CASCADE_OPTIMIZATION_EVENT, compare_dynamic_optimization
 
 EVENTS = {**DRIFT_EVENTS, "feedback": "virtual_feedback_test", "cascade": "virtual_cascade_test",
-          "grid_history":GRID_HISTORY_EVENT,"grid_search":GRID_SEARCH_EVENT,"optimization":OPTIMIZATION_EVENT,"closed_loop":CLOSED_LOOP_EVENT,"response_quality":RESPONSE_QUALITY_EVENT,"economics":ECONOMIC_EVENT,"hardware_dynamics":DYNAMICS_EVENT,"hardware_response":RESPONSE_VALIDATION_EVENT,"hardware_reductions":REDUCTION_EVENT,"hardware_cascade":CASCADE_COMPARISON_EVENT}
+          "grid_history":GRID_HISTORY_EVENT,"grid_search":GRID_SEARCH_EVENT,"optimization":OPTIMIZATION_EVENT,"closed_loop":CLOSED_LOOP_EVENT,"response_quality":RESPONSE_QUALITY_EVENT,"economics":ECONOMIC_EVENT,"hardware_dynamics":DYNAMICS_EVENT,"hardware_response":RESPONSE_VALIDATION_EVENT,"hardware_reductions":REDUCTION_EVENT,"hardware_cascade":CASCADE_COMPARISON_EVENT,"hardware_cascade_optimization":CASCADE_OPTIMIZATION_EVENT}
 
 _LOGGER=logging.getLogger(__name__)
 
@@ -211,7 +212,7 @@ class Manager(DataUpdateCoordinator):
             self._publish()
 
     def start_grid_search(self,kind="grid_search"):
-        if kind not in ("grid_search","optimization","closed_loop","response_quality","economics","hardware_dynamics","hardware_response","hardware_reductions","hardware_cascade"):
+        if kind not in ("grid_search","optimization","closed_loop","response_quality","economics","hardware_dynamics","hardware_response","hardware_reductions","hardware_cascade","hardware_cascade_optimization"):
             return False
         if (self._closing or self._analysis_running or self.live.busy
                 or self._sim_task is not None and not self._sim_task.done()
@@ -237,6 +238,8 @@ class Manager(DataUpdateCoordinator):
                 report=await self.hass.async_add_executor_job(virtual_analysis)
             elif kind=="feedback":
                 report=await self.hass.async_add_executor_job(virtual_feedback_test)
+            elif kind=="hardware_cascade_optimization":
+                report=await self.hass.async_add_executor_job(compare_dynamic_optimization,self.db.observer,self.db.calibration)
             elif kind=="hardware_cascade":
                 signature=None
                 try:

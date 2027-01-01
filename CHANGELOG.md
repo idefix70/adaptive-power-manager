@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.30 – Read-only dynamic cascade optimization comparison
+- Require completed compatible 750/1000 W dynamic archives with independent verified-off checks. Compare baseline, faster modeled restart, causal voltage-dependent planning and combined variants using identical archived fictional surplus and report ticks.
+- Rebuild independent single-phase response and compare an additional leave-one-cycle-out plateau-based response model; publish measured baseline mismatch, capture, fictional import, peaks, modeled final zero and sensitivity to slow response, voltage rise/limit and report loss. No use of failed raw batches, no predictive voltage coupling.
+- New read-only diagnostic button and sensor, separate archive event; all real control functions, safety limits, manual authorization and shutdown are unchanged. No automatic strategy selection or promotion.
+
 ## 0.3.29 – Empirical phase/setpoint response validation
 - Derive a bounded voltage-normalized lower response envelope from independently verified completed nominal cycles across one, two and three active phases, including verified earlier cycles of a subsequently failed run. Never train on failed raw batches or empirically confirmed cycles. Exact support or locally bracketed interpolation only; no extrapolation.
 - Keep nominal confirmation first. Additional under-response confirmation requires matching SLP/ILP, actual directional WP and AP change, four advancing stable full vectors, other phases plausible, and original timing. Archive model support and diagnostic confirmation.
