@@ -4,6 +4,7 @@ from decimal import Decimal
 from .const import PHASES, THRESHOLDS, STABILITY_SECONDS, HEARTBEAT_SECONDS
 from .telemetry import temperature_context
 from .drift import DriftMonitor
+from .meter_freeze import MeterFreezeMonitor
 
 
 def different(a, b):
@@ -34,6 +35,7 @@ class Observer:
     next_heartbeat: float = 0
     sample_count: int = 0
     drift: DriftMonitor = field(default_factory=DriftMonitor)
+    meter_freeze: MeterFreezeMonitor = field(default_factory=MeterFreezeMonitor)
 
     def process(self, readings, wall, mono):
         self.snapshots += 1
@@ -97,6 +99,7 @@ class Observer:
                     **context,source_reports={k:r.reported for k,r in phase.items()}))
                 state.stored=values.copy()
         diagnostics.extend(self.drift.process(readings,wall,mono))
+        diagnostics.extend(self.meter_freeze.process(readings,wall,mono))
         self.sample_count+=len(samples)
         electrical=[r for k,r in readings.items() if k not in ("bottom","top")]
         thermal=[r for k,r in readings.items() if k in ("bottom","top")]
@@ -104,7 +107,8 @@ class Observer:
         summary=dict(snapshots=self.snapshots, observed_report_advances=self.observed_report_advances,
                      electric_total=len(electrical),electric_fresh=sum(r.fresh for r in electrical),
                      thermal_total=len(thermal),thermal_fresh=sum(r.fresh for r in thermal),
-                     samples=self.sample_count, phase_drift=self.drift.data())
+                     samples=self.sample_count, phase_drift=self.drift.data(),
+                     meter_freeze=self.meter_freeze.status,meter_freeze_details=self.meter_freeze.data())
         if mono>=self.next_heartbeat:
             self.next_heartbeat=mono+HEARTBEAT_SECONDS
             # Completed segments are already journaled; do not repeat them in idle heartbeats.

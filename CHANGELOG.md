@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.24 – Passive meter repeat diagnostic and offline reduction comparison
+- Flag exact simultaneous WP/AP/VP group repetition with advancing reports; journal suspicion, value change and interrupted evidence. Passive during idle and tests; no safety or control meaning.
+- Cross both archived adaptive strategies and completed report clocks with three modeled reduction policies, sensitivity and report loss; unchanged rise pacing floor, no future grid reports in controller decisions. No auto selection, device calls, curve changes or live limit changes.
+- Recognize compatible 0.3.24 A/B archives.
+
 ## 0.3.23 – Explicit supervised adaptive hardware comparison
 - Separate expiring manual 750 W and 1000 W experiment arms on identical variable profile; existing start/abort/ownership/limits/shutdown only, no automatic second run. Experimental rise limits and 90/95% observed headroom, unchanged original pacing minimum and additional real WP-response readiness check. Every increase remains within shared observed support and current fictional surplus after reserve.
 - Freeze compatible v0.3.20 guard model and v0.3.22 training-only response fit (variable run held out). Reject incompatible settings or missing evidence; no training on new test runs and no live curve publication.

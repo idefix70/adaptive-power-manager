@@ -10,6 +10,7 @@ ENUMS={
  "shadow_cascade":["disabled","waiting_for_reserve","waiting_for_data","blocked","active","zero_wait","idle","storage_error","config_error"],
  "shadow_capture_fast":["disabled","waiting_for_reserve","waiting_for_data","blocked","active","zero_wait","idle","storage_error","config_error"],
  "observer_status":["starting","monitoring","database_error"],
+ "meter_freeze":["collecting","monitoring","suspected","unavailable"],
  "grid_report_cadence":["not_configured","waiting_for_data","collecting","ready","limited","error"],
  "temperature_bottom_status":["waiting_for_report","unknown","unavailable","invalid_value","invalid_unit","implausible","future_report","stale_report","fresh"],
  "temperature_top_status":["waiting_for_report","unknown","unavailable","invalid_value","invalid_unit","implausible","future_report","stale_report","fresh"],
@@ -28,7 +29,7 @@ ENUMS={
 
 ENUMS.update({f"drift_l{p}":list(STATES) for p in PHASES})
 
-ANALYSES={"drift_history": "history", "drift_model": "simulation", "virtual_feedback": "feedback", "virtual_cascade": "cascade", "grid_history": "grid_history", "grid_search": "grid_search", "optimization": "optimization", "closed_loop": "closed_loop", "response_quality": "response_quality", "economics": "economics", "hardware_dynamics": "hardware_dynamics", "hardware_response": "hardware_response"}
+ANALYSES={"drift_history": "history", "drift_model": "simulation", "virtual_feedback": "feedback", "virtual_cascade": "cascade", "grid_history": "grid_history", "grid_search": "grid_search", "optimization": "optimization", "closed_loop": "closed_loop", "response_quality": "response_quality", "economics": "economics", "hardware_dynamics": "hardware_dynamics", "hardware_response": "hardware_response", "hardware_reductions": "hardware_reductions"}
 ENUMS.update({k:list(ANALYSIS_STATES) for k in ANALYSES})
 
 class APMSensor(APMEntity,SensorEntity):
@@ -57,13 +58,15 @@ class APMSensor(APMEntity,SensorEntity):
         data=self.coordinator.data or {}
         if self._key in ANALYSES:
             info=data.get("drift_analysis",{}).get(ANALYSES[self._key],{})
-            if self._key in ("grid_history","grid_search","optimization","closed_loop","response_quality","economics","hardware_dynamics","hardware_response"):
+            if self._key in ("grid_history","grid_search","optimization","closed_loop","response_quality","economics","hardware_dynamics","hardware_response","hardware_reductions"):
                 return dict(info,diagnostic_only=True,eligible_for_live_curve=False,
                             eligible_for_live_control=False,mode={"grid_search":"historical_grid_search","grid_history":"historical_grid_replay",
-                                  "optimization":"virtual_strategy_optimization","closed_loop":"virtual_closed_loop_comparison","response_quality":"virtual_response_quality_comparison","economics":"virtual_pv_economic_comparison","hardware_dynamics":"hardware_pv_dynamic_comparison","hardware_response":"hardware_pv_response_validation"}[self._key])
+                                  "optimization":"virtual_strategy_optimization","closed_loop":"virtual_closed_loop_comparison","response_quality":"virtual_response_quality_comparison","economics":"virtual_pv_economic_comparison","hardware_dynamics":"hardware_pv_dynamic_comparison","hardware_response":"hardware_pv_response_validation","hardware_reductions":"hardware_pv_reduction_comparison"}[self._key])
             return dict(info,diagnostic_only=True,eligible_for_live_curve=False,
                         **({"eligible_for_live_control":False,"mode":"synthetic_only"}
                            if self._key in ("virtual_feedback","virtual_cascade") else {}))
+        if self._key=="meter_freeze":
+            return data.get("meter_freeze_details",{})
         if self._key=="grid_report_cadence":
             return dict(data.get("grid_cadence_details",{}),diagnostic_only=True,eligible_for_live_control=False)
         if self._key=="shadow_cascade":
@@ -105,7 +108,7 @@ class APMSensor(APMEntity,SensorEntity):
 
 async def async_setup_entry(hass,entry,async_add_entities):
     m=entry.runtime_data
-    keys=["observer_status","electric_fresh","electric_total","thermal_fresh",
+    keys=["observer_status","meter_freeze","electric_fresh","electric_total","thermal_fresh",
           "thermal_total","stored_phase_samples","temperature_bottom_status","temperature_top_status",
           "temperature_bottom_age","temperature_top_age","preflight","live_calibration",
           "calibration_status","calibration_stage","calibration_count","calibration_phase","calibration_target","calibration_quality_status","calibration_shutdown","calibration_fault_test_result","live_stage","live_shutdown","live_count","live_phase","live_target","live_measurement_duration","calibration_measurement_duration","live_settling_duration","calibration_settling_duration"]

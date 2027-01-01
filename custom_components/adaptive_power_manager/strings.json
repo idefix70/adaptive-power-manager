@@ -528,6 +528,26 @@
           "no_data": "No matching complete test runs",
           "failed": "Validation failed"
         }
+      },
+      "meter_freeze": {
+        "name": "Meter readings – repeat suspicion",
+        "state": {
+          "collecting": "Waiting for meter vector",
+          "monitoring": "Monitoring",
+          "suspected": "Repeated identical meter vector",
+          "unavailable": "Meter vector unavailable"
+        }
+      },
+      "hardware_reductions": {
+        "name": "PV reduction strategies – simulation",
+        "state": {
+          "idle": "Ready",
+          "running": "Comparing",
+          "completed": "Comparison complete",
+          "limited": "Comparison complete – limited evidence",
+          "no_data": "No matching complete comparison runs",
+          "failed": "Comparison failed"
+        }
       }
     },
     "button": {
@@ -611,6 +631,9 @@
       },
       "hardware_pv_test_adaptive_1000_arm": {
         "name": "Arm adaptive 1000 W PV hardware test for 60 s (grid import, no start)"
+      },
+      "hardware_reductions_start": {
+        "name": "Simulate PV reductions with measured data"
       }
     }
   },

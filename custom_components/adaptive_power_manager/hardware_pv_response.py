@@ -419,12 +419,15 @@ def _fit_summary(model):
                                            for s,v in shapes.items()} for d,shapes in model.shapes.items()}}
 
 
-def simulate_response(case,strategy,fitted,scenario="typical",*,power="typical",report_loss=False,trace=False):
+def simulate_response(case,strategy,fitted,scenario="typical",*,power="typical",report_loss=False,trace=False,
+                      reduction_mode=None,keep_min_wait=False):
     """Counterfactual on held-out profile clock; distinct virtual WP and confirmation.
 
     The real guard/test remains unchanged. Model commands never cross the
     intersection of the historical controller support and train-only support.
     """
+    if reduction_mode not in (None,"zero_first","direct_supported","reserve_first_zero"):
+        raise ValueError("unknown offline reduction mode")
     plan,p,guard=case.plan,case.phase,case.model
     plant=Plant(fitted,scenario,power_factor=fitted.power_factors[{"low":0,"typical":1,"high":2}[power]])
     # A common support for all strategies (including the old ramp policy).
@@ -438,6 +441,7 @@ def simulate_response(case,strategy,fitted,scenario="typical",*,power="typical",
     last_direction="up"
     last_vector=None;last_fresh=0.;grid_last=None;gaps=[];zero_previous=None;zero_good=0
     confirmed_lags=[];fault=None;last=0.;rest=0;was_on=False
+    observed_raw=previous_raw=0.;falling=False
     commands=[];confirmations=[]
     # Future physical samples are never inputs to current decisions. A
     # separate modeled plant value for scoring remains available even if
@@ -526,6 +530,17 @@ def simulate_response(case,strategy,fitted,scenario="typical",*,power="typical",
         elif pending is not None and fresh and t>=ack+confirmation_delay:
             confirmations.append({"t":t,"level":pending});confirmed_lags.append(t-ack);pending=None
         raw=plan.usable(p,t);gross=plan.gross(p,t);current=guard.upper(level,voltage)
+        if reduction_mode is not None:
+            # Only fictional surplus at the last paired grid-report time is
+            # visible to the offline controller; the true current profile
+            # remains exclusively in the scoring integral.
+            if valid:
+                observed_raw=plan.usable(p,max(0.,grid_stamp))
+                if observed_raw!=previous_raw:
+                    falling=observed_raw<previous_raw
+                    previous_raw=observed_raw
+            raw=observed_raw
+            gross=raw+plan.reserve if raw>0 else 0.
         if not fault and ((pending is not None and t-ack>=FEEDBACK_DEADLINE)
                 or level>0 and t-max(last_fresh,ack)>=age_limit
                 or missing and (grid_last is None or t-grid_last>=age_limit)
@@ -533,13 +548,27 @@ def simulate_response(case,strategy,fitted,scenario="typical",*,power="typical",
             fault="modeled_feedback_stale"
         wanted=level;reason=None
         if fault or (level>0 and (raw<=0 or wp>gross or pending is not None and current>raw+1e-6)):
-            if level>0:wanted=0.;reason="fault" if fault else "zero_or_import"
+            if level>0:
+                wanted=0.;reason="fault" if fault else "zero_or_import"
+                if (reduction_mode=="direct_supported" and not fault and raw>0
+                        and pending is None and valid and fresh and wp>gross):
+                    # An earlier supported nonzero reduction instead of a
+                    # zero/restart cycle, only as a model hypothesis. Never
+                    # overlap positive commands or avoid zero on fault/zero.
+                    budget=max(0.,raw-max(0.,wp-current))
+                    lower_target=desired(budget)
+                    if 0<lower_target<level:
+                        wanted=lower_target;reason="direct_supported_reduction"
+        elif (reduction_mode=="reserve_first_zero" and level>0 and falling
+                and wp>raw):
+            wanted=0.;reason="falling_reserve_breach"
         elif pending is None and not just_zero:
             budget_raw=min(raw,plan.usable(p,max(0.,min(stamps)))) if fresh else raw
             bias=max(0.,wp-current) if level else 0.;budget=max(0.,budget_raw-bias)
             wait=guard.reaction_s
             if strategy.adaptive_wait and confirmed_lags:
-                wait=max(1.,min(wait,median(confirmed_lags[-4:])))
+                wait=(max(wait,median(confirmed_lags[-4:])) if keep_min_wait
+                      else max(1.,min(wait,median(confirmed_lags[-4:]))))
             # The positive-confirmation channel is independent, AND a new
             # rise waits for the modeled WP report to have reached the last
             # command's endpoint. No inferred response time authorizes an

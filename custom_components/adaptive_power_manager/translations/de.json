@@ -528,6 +528,26 @@
           "no_data": "Keine passenden vollständigen Messfahrten",
           "failed": "Gegenprüfung fehlgeschlagen"
         }
+      },
+      "meter_freeze": {
+        "name": "Messwertgruppen – Stillstandsverdacht",
+        "state": {
+          "collecting": "Warte auf Messwertgruppe",
+          "monitoring": "Beobachtung aktiv",
+          "suspected": "Wiederholte identische Messwertgruppe",
+          "unavailable": "Messwertgruppe nicht verfügbar"
+        }
+      },
+      "hardware_reductions": {
+        "name": "PV-Abregelstrategien – Simulation",
+        "state": {
+          "idle": "Bereit",
+          "running": "Vergleich läuft",
+          "completed": "Vergleich abgeschlossen",
+          "limited": "Vergleich abgeschlossen – begrenzte Aussagekraft",
+          "no_data": "Keine passenden vollständigen Vergleichsfahrten",
+          "failed": "Vergleich fehlgeschlagen"
+        }
       }
     },
     "button": {
@@ -611,6 +631,9 @@
       },
       "hardware_pv_test_adaptive_1000_arm": {
         "name": "PV-Hardwaretest adaptiv 1000 W 60 s freigeben (Netzbezug, noch kein Start)"
+      },
+      "hardware_reductions_start": {
+        "name": "PV-Abregelstrategien simulieren (Messdaten)"
       }
     }
   },
