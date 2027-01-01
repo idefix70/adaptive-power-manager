@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.29 – Empirical phase/setpoint response validation
+- Derive a bounded voltage-normalized lower response envelope from independently verified completed nominal cycles across one, two and three active phases, including verified earlier cycles of a subsequently failed run. Never train on failed raw batches or empirically confirmed cycles. Exact support or locally bracketed interpolation only; no extrapolation.
+- Keep nominal confirmation first. Additional under-response confirmation requires matching SLP/ILP, actual directional WP and AP change, four advancing stable full vectors, other phases plausible, and original timing. Archive model support and diagnostic confirmation.
+- Unchanged upper model tolerance, conservative allocation, electrical and thermal limits, 15-s feedback deadline, 60-s freeze guard, all-phase zero and manual interlock. Supervised high dynamic tier only; never production control.
+
 ## 0.3.28 – Context-matched under-response confirmation
 - Separate position feedback, measured directional power/current response, and model deviation diagnostics. The existing timeouts, electrical/thermal checks, freeze watch, durable guard and all-phase zero verification remain unchanged.
 - For the high dynamic tier only, reuse a completed and measured-off nominal reference cycle at identical triple setpoints, independently verifying fresh post-acknowledgement joint vectors. A later failed cycle does not invalidate this explicitly scoped reference, and its failed data is not used. No recursive learning from updated confirmations.

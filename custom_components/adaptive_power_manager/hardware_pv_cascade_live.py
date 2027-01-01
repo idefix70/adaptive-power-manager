@@ -18,7 +18,7 @@ from .hardware_pv_model import valid_energy
 from .live_runner import LiveFault
 from .meter_freeze import MeterFreezeMonitor
 from .hardware_pv_dynamics import _nominal
-from .parallel_response import ParallelResponse,reference_from_cycle,observe_under_response
+from .parallel_response import ResponseModel,observations_from_cycle,observe_under_response
 
 START_EVENT="hardware_cascade_live_started"
 POINT_EVENT="hardware_cascade_live_cycle"
@@ -80,7 +80,7 @@ class DynamicPlan:
     parallel_run_id: str
     upper_w: tuple
     low_run_id: str | None=None
-    response: ParallelResponse | None=None
+    response: ResponseModel | None=None
 
     @property
     def base(self):return self.parallel.base
@@ -92,7 +92,7 @@ class DynamicPlan:
         meta.pop("combinations",None)
         meta.pop("measurement_window_s",None)
         if self.response is not None:
-            meta["parallel_response_reference"]=self.response.metadata()
+            meta["empirical_response_model"]=self.response.metadata()
         return dict(meta,scope="supervised_dynamic_cascade",no_synthetic_surplus=False,
             parallel_reference_run_id=self.parallel_run_id,low_dynamic_reference_run_id=self.low_run_id,
             upper_model_w_at_approved_max_voltage=self.upper_w,lead_sequence=LEADS,
@@ -140,7 +140,7 @@ def prepare_dynamic(db,base,profile,limit,margin,evidence,budget_w=750.):
             try:
                 run=result["run_id"]
                 sid,start=next((i,s) for i,s in starts if i<rid and s["run_id"]==run)
-                if (start["version"] not in ("0.3.26","0.3.27","0.3.28") or not _match_start(start,profile,limit,margin,evidence,low.metadata())
+                if (start["version"] not in ("0.3.26","0.3.27","0.3.28","0.3.29") or not _match_start(start,profile,limit,margin,evidence,low.metadata())
                         or result["plan"]!=start["plan"] or result["status"]!="completed"
                         or result["eligible_for_live_control"] is not False or result["eligible_for_live_curve"] is not False
                         or result["comparison"]["complete"] is not True or not _verified_off(result)):
@@ -174,7 +174,7 @@ def prepare_dynamic(db,base,profile,limit,margin,evidence,budget_w=750.):
             try:
                 run=result["run_id"]
                 sid,start=next((i,s) for i,s in low_start if i<rid and s["run_id"]==run)
-                if (start["version"] not in ("0.3.27","0.3.28") or not _match_start(start,profile,limit,margin,evidence,low_plan.metadata())
+                if (start["version"] not in ("0.3.27","0.3.28","0.3.29") or not _match_start(start,profile,limit,margin,evidence,low_plan.metadata())
                         or result["plan"]!=start["plan"] or result["status"]!="completed"
                         or result["comparison"]["coverage_passed"] is not True or not _verified_off(result)):
                     continue
@@ -189,27 +189,29 @@ def prepare_dynamic(db,base,profile,limit,margin,evidence,budget_w=750.):
                 if not all(a>b for a,b in zip(high.levels,low.levels)):
                     raise LiveFault("cascade_higher_support_unavailable")
                 strict=plan_for(high,run)
-                reference=_load_parallel_response(con,strict,profile,limit,margin,evidence)
+                reference=_load_response_model(con,strict,low_plan,profile,limit,margin,evidence)
                 return plan_for(high,run,reference)
             except (KeyError,ValueError,TypeError,StopIteration,OverflowError):
                 continue
         raise LiveFault("cascade_completed_lower_tier_required")
 
 
-def _load_parallel_response(con,strict,profile,limit,margin,evidence):
-    """Only original, nominal-only matched high-tier archives.
-
-    In a failed run use exclusively its separately persisted completed and
-    confirmed-off cycle(s), never the failed raw batch. Freeze the first
-    eligible reference; a corrected run cannot recursively weaken it.
-    """
+def _load_response_model(con,strict,low,profile,limit,margin,evidence):
+    """Build from matching completed nominal cycles only, never failed raw data."""
     starts=_events(con,START_EVENT);points=_events(con,POINT_EVENT)
+    observations=[]
     for rid,result in reversed(_events(con,RESULT_EVENT)):
         try:
             run=result["run_id"]
             sid,start=next((i,s) for i,s in starts if i<rid and s["run_id"]==run)
-            if (start["version"] not in ("0.3.27","0.3.28")
-                or not _match_start(start,profile,limit,margin,evidence,strict.metadata())
+            plan=dict(start["plan"])
+            # Prior diagnostic metadata is not part of the underlying plan.
+            # The cycle itself must have exclusively nominal/zero confirmations.
+            plan.pop("parallel_response_reference",None)
+            plan.pop("empirical_response_model",None)
+            if (start["version"] not in ("0.3.27","0.3.28","0.3.29")
+                or not any(_match_start(dict(start,plan=plan),profile,limit,margin,evidence,m.metadata())
+                           for m in (strict,low))
                 or result["plan"]!=start["plan"] or not _verified_off(result)
                 or result["eligible_for_live_control"] is not False or result["eligible_for_live_curve"] is not False
                 or not (result["status"]=="completed" or (result["status"]=="failed" and
@@ -220,13 +222,13 @@ def _load_parallel_response(con,strict,profile,limit,margin,evidence):
                 or [p["point"]["first_phase"] for p in cycles]!=list(LEADS[:len(cycles)])
                 or not all(_verified_off(p) for p in cycles)):
                 continue
-            for b in cycles[:3]:
-                ref=reference_from_cycle(b,strict.levels,evidence,profile)
-                if ref is not None:
-                    return ref
+            if result["status"]=="completed" and (len(cycles)!=4 or not result["comparison"]["coverage_passed"]):
+                continue
+            for batch in cycles:
+                observations.extend(observations_from_cycle(batch,evidence,profile))
         except (KeyError,ValueError,TypeError,StopIteration,OverflowError,IndexError):
             continue
-    return None
+    return ResponseModel(tuple(observations)) if observations else None
 
 
 class DynamicCascadeTest(ParallelTest):
@@ -347,40 +349,43 @@ class DynamicCascadeTest(ParallelTest):
             if nominal_ready:
                 confirmed=True;mode="nominal"
             else:
-                # The only added branch is a previously observed EXACT
-                # all-three-high setpoint. No higher commands or different
-                # combinations are authorized by an under-response.
-                ref=self.dynamic_plan.response
-                matched=(ref is not None and direction=="up" and x==ref.levels[p-1]
-                    and all(self.active.get(q,0.)==ref.levels[q-1] for q in PHASES if q!=p))
-                if matched:
-                    lower=ref.lower(p,expected)
-                    diagnostic.update(reference_run_id=ref.run_id,reference_cycle=ref.cycle,
-                                      reference_min_w=lower)
+                # Only a locally measured setpoint range can corroborate an
+                # under-response. No extrapolation or upper-bound relaxation.
+                model=self.dynamic_plan.response
+                support=model.lower(p,x,v["vp"],expected) if model else None
+                if support:
+                    lower=support["lower_w"]
+                    diagnostic.update(reference_min_w=lower,response_support=support)
                     all_stamps=tuple(s for q in PHASES for s in self.runner._stamps(r,q))
                     others_valid=True
                     for q in PHASES:
                         if q==p:continue
-                        qv=vals[q];qe=_nominal(self.evidence.fits[q-1].curve,ref.levels[q-1],qv["vp"])
+                        qv=vals[q];qx=self.active.get(q,0.)
+                        if not qx:
+                            if not self.runner._is_off(qv):others_valid=False
+                            continue
+                        qe=_nominal(self.evidence.fits[q-1].curve,qx,qv["vp"])
                         qt=max(25.,.12*qe)
-                        if not min(qe-qt,ref.lower(q,qe))<=qv["wp"]<=qe+qt:
+                        qs=model.lower(q,qx,qv["vp"],qe)
+                        qlower=min(qe-qt,qs["lower_w"]) if qs else qe-qt
+                        if (not qlower<=qv["wp"]<=qe+qt or qv["ap"]<=.02 or
+                            abs(qv["slp"]-qx)>SLP_TOL or abs(qv["ilp"]-qx)>ILP_TOL):
                             others_valid=False
                     diagnostic["other_phases_within_reference"]=others_valid
-                    # Post-ack feedback and the original fitted timing floor
-                    # are still required. Four advancing stable whole vectors
-                    # provide independent evidence of positive WP/AP response.
-                    if (others_valid and position and ready_time and r[f"wp{p}"].reported>=c["ack"]+fit.shapes[direction]["typical"].settled):
+                    if (others_valid and position and ready_time and
+                        r[f"wp{p}"].reported>=c["ack"]+fit.shapes[direction]["typical"].settled):
                         if observe_under_response(c["under_samples"],all_stamps,wall,c["ack"],expected,
-                            v["wp"],v["ap"],c["before_wp"],c["before_ap"],old_expected,lower):
-                            confirmed=True;mode="matched_parallel_under_response"
+                            v["wp"],v["ap"],c["before_wp"],c["before_ap"],old_expected,lower,direction):
+                            confirmed=True;mode="empirical_under_response"
                     else:c["under_samples"].clear()
                     diagnostic["reference_vectors"]=len(c["under_samples"])
+                else:c["under_samples"].clear()
         if confirmed:
             if x:self.active[p]=x
             else:self.active.pop(p,None)
             transition={"phase":p,"old_pct":c["old"],"new_pct":x,"reason":c["reason"],
                          "ack_wall":c["ack"],"confirmed_wall":wall,"confirmation_mode":mode}
-            if mode=="matched_parallel_under_response":
+            if mode=="empirical_under_response":
                 transition["response_diagnostic"]=diagnostic
             self.transitions.append(transition)
             self.pending=None
@@ -509,7 +514,7 @@ class DynamicCascadeTest(ParallelTest):
                 "settled_triple_seconds":round(settled_triple_s,3),
                 "reductions":sum(t["new_pct"]<t["old_pct"] for t in transitions),
                 "nonzero_reductions":sum(0<t["new_pct"]<t["old_pct"] for t in transitions),
-                "matched_parallel_confirmations":sum(t.get("confirmation_mode")=="matched_parallel_under_response" for t in transitions),
+                "empirical_response_confirmations":sum(t.get("confirmation_mode") in ("matched_parallel_under_response","empirical_under_response") for t in transitions),
                 "transitions":transitions,"zero_dwell_confirmed":True,"metrics":self._metrics(cycle)}
         if cycle<3:
             next_lead=self.lead%3+1
